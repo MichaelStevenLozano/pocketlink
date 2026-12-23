@@ -241,15 +241,18 @@ class BackendIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cmd, {"type": "cmd", "dictation": True})
         await ws.send_json({"type": "dictation_state", "state": "listening"})
         await ws.send_json({"type": "dictation_update", "text": "Hola "})
+        await asyncio.sleep(0.12)
         await ws.send_json({"type": "dictation_update", "text": "Hola mundo"})
         await ws.send_json({"type": "dictation_done", "text": "Hola mundo."})
         self.assertTrue(await wait_until(lambda: self.injector.finish_calls == ["Hola mundo."]))
+        # El primer parcial se agrupó a los 85 ms; el segundo se vació al finalizar.
         self.assertEqual(self.injector.feed_calls, ["Hola ", "Hola mundo"])
         self.assertTrue(await wait_until(lambda: self.backend.snapshot()["modes"]["dictation_phase"] == "idle"))
 
         # Dictado iniciado desde el teléfono (sin comando previo)
         await ws.send_json({"type": "dictation_state", "state": "listening"})
         await ws.send_json({"type": "dictation_update", "text": "Desde el teléfono"})
+        await asyncio.sleep(0.12)
         await ws.send_json({"type": "dictation_cancel"})
         self.assertTrue(await wait_until(lambda: self.injector.cancel_calls == 1))
         self.assertIn("Desde el teléfono", self.injector.feed_calls)

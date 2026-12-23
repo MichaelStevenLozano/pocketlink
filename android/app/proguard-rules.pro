@@ -6,7 +6,6 @@
 -dontwarn org.openjsse.**
 -dontwarn javax.annotation.**
 
-# El servicio de accesibilidad se instancia por nombre desde el sistema.
--keep class com.michaellozano.pocketlink.GboardAccessibilityService { *; }
+# Componentes instanciados por nombre desde el manifiesto.
 -keep class com.michaellozano.pocketlink.PairingReceiver { *; }
 -keep class com.michaellozano.pocketlink.LinkService { *; }

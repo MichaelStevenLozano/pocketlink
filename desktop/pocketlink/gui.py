@@ -530,7 +530,7 @@ class PocketLinkWindow(Adw.ApplicationWindow):
         self.dictate_button = Gtk.Button()
         self.dictate_button.add_css_class("primary-button")
         self.dictate_button.set_hexpand(True)
-        self.dictate_button.set_tooltip_text("Iniciar o detener el dictado de Gboard en tu teléfono")
+        self.dictate_button.set_tooltip_text("Iniciar o detener el dictado continuo en tu teléfono")
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_box.set_halign(Gtk.Align.CENTER)
         btn_box.append(_icon("mic-cream.svg", 18))
@@ -947,15 +947,15 @@ class PocketLinkWindow(Adw.ApplicationWindow):
                 "warn",
             )
         elif phase == "starting":
-            self._set_status(self.dictation_status, "Abriendo Gboard en tu teléfono…")
+            self._set_status(self.dictation_status, "Iniciando el dictado en tu teléfono…")
         elif phase == "listening":
             self._set_status(
                 self.dictation_status,
-                "Escuchando en tu teléfono · vuelve a pulsar el atajo o «Detener dictado» al terminar.",
+                "Dictado activo en segundo plano · pulsa de nuevo el atajo o «Detener dictado» para parar.",
                 "live",
             )
         elif phase == "stopping":
-            self._set_status(self.dictation_status, "Cerrando el dictado…")
+            self._set_status(self.dictation_status, "Deteniendo el dictado…")
         else:
             self._set_status(
                 self.dictation_status,

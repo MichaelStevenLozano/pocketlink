@@ -1,7 +1,6 @@
 package com.michaellozano.pocketlink
 
 import android.app.Application
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 
@@ -26,26 +25,12 @@ class PocketLinkApp : Application() {
         ).apply {
             description = getString(R.string.channel_status_desc)
             setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(status)
-
-        val dictation = NotificationChannel(
-            CHANNEL_DICTATION,
-            getString(R.string.channel_dictation),
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = getString(R.string.channel_dictation_desc)
-            setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setSound(null, null)
-            enableVibration(false)
-        }
-        nm.createNotificationChannel(dictation)
     }
 
     companion object {
         const val CHANNEL_STATUS = "pocketlink_status"
-        const val CHANNEL_DICTATION = "pocketlink_dictation"
     }
 }

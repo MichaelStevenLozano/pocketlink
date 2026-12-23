@@ -147,12 +147,15 @@ class PocketLinkBackend:
         self._stats_task: asyncio.Task | None = None
         self._inject_info = {"active": False, "error": None, "ready": False, "backend": "uinput"}
         self._audio_active = False
+        self._pending_inject_text: str | None = None
+        self._inject_flush_handle: asyncio.TimerHandle | None = None
         self._last_audio_time = 0.0
         self._last_video_time = 0.0
         self._last_stats_notify = 0.0
         self._last_frames_count = 0
         self._last_frames_time = 0.0
         self._video_running_expected = False
+        self._cleaning_video_error = False
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -358,6 +361,7 @@ class PocketLinkBackend:
                 await self.beacon.stop()
         with contextlib.suppress(Exception):
             await self.adb.stop()
+        self._cancel_inject_pending()
         with contextlib.suppress(Exception):
             await self.video.stop()
         with contextlib.suppress(Exception):
@@ -395,6 +399,18 @@ class PocketLinkBackend:
             self._state["modes"]["camera"] = False
         self._send_json_bg({"type": "error", "scope": "camera", "message": message})
         self._notify()
+        # Aseguramos cerrar cualquier proceso ffmpeg que haya quedado vivo.
+        if not self._cleaning_video_error and self.loop:
+            self._cleaning_video_error = True
+            self.loop.create_task(self._cleanup_video_error())
+
+    async def _cleanup_video_error(self) -> None:
+        try:
+            await self.video.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("No se pudo limpiar el pipeline de vídeo tras el error", exc_info=True)
+        finally:
+            self._cleaning_video_error = False
 
     def _send_json_bg(self, payload: dict[str, Any]) -> None:
         client = self._client
@@ -432,6 +448,7 @@ class PocketLinkBackend:
                 self._client = None
                 with contextlib.suppress(Exception):
                     await self.video.stop()
+                self._cancel_inject_pending()
                 if self._dictation_active():
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(self.injector.finish)
@@ -537,6 +554,7 @@ class PocketLinkBackend:
         # Estado limpio para la nueva conexión.
         with contextlib.suppress(Exception):
             await self.video.stop()
+        self._cancel_inject_pending()
         if self._dictation_active():
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.injector.finish)
@@ -701,6 +719,28 @@ class PocketLinkBackend:
     def _dictation_active(self) -> bool:
         return self._state["modes"]["dictation_phase"] in ("starting", "listening", "stopping")
 
+    # Los resultados parciales del reconocedor de voz llegan varias veces por segundo y se
+    # revisan entre sí. Agrupamos las actualizaciones ~85 ms y enviamos solo la más reciente,
+    # evitando una cola de retrocesos/pegados cuando el teléfono revisa una frase.
+    def _schedule_inject_flush(self) -> None:
+        if self._inject_flush_handle is None and self.loop:
+            self._inject_flush_handle = self.loop.call_later(0.085, self._flush_inject_pending)
+
+    def _flush_inject_pending(self) -> None:
+        if self._inject_flush_handle is not None:
+            self._inject_flush_handle.cancel()
+            self._inject_flush_handle = None
+        text = self._pending_inject_text
+        self._pending_inject_text = None
+        if text is not None:
+            self.injector.feed(text)
+
+    def _cancel_inject_pending(self) -> None:
+        if self._inject_flush_handle is not None:
+            self._inject_flush_handle.cancel()
+            self._inject_flush_handle = None
+        self._pending_inject_text = None
+
     async def _handle_dictation_state(self, msg: dict[str, Any]) -> None:
         state = str(msg.get("state") or "")
         text = msg.get("text")
@@ -729,13 +769,16 @@ class PocketLinkBackend:
                 modes["dictation_phase"] = "listening"
                 modes["dictation"] = True
             modes["dictation_text"] = text
-        self.injector.feed(text)
+        self._pending_inject_text = text
+        self._schedule_inject_flush()
         self._notify()
 
     async def _finish_dictation(self, *, text: str | None, cancel: bool) -> None:
         if cancel:
+            self._cancel_inject_pending()
             await asyncio.to_thread(self.injector.cancel)
         else:
+            self._flush_inject_pending()
             await asyncio.to_thread(self.injector.finish, text)
         with self._lock:
             modes = self._state["modes"]

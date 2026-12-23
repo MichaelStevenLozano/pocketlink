@@ -422,7 +422,7 @@ class CameraStreamer(private val context: Context, private val engine: LinkEngin
     }
 
     private fun computeServerRotation(sensorOrientationDeg: Int, displayDeg: Int): Int =
-        ((sensorOrientationDeg - displayDeg) % 360 + 360) % 360
+        ((sensorOrientationDeg + displayDeg) % 360 + 360) % 360
 
     private fun refreshRotation(notify: Boolean) {
         val newRotation = computeServerRotation(sensorOrientation, displayRotationDegrees())

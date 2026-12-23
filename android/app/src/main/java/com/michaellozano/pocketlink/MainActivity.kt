@@ -1,20 +1,17 @@
 package com.michaellozano.pocketlink
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.TextureView
@@ -90,7 +87,6 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
     // Dictado
     private lateinit var dictateButton: Button
     private lateinit var dictateStatus: TextView
-    private lateinit var dictationSetupRow: LinearLayout
     private val dictateBgNormal: Drawable by lazy {
         ripple(roundedBg(this, intArrayOf(Palette.COBALT), 16f, strokeWidthDp = 1f, strokeColor = 0x14000000), 0x40FFFFFF)
     }
@@ -135,13 +131,7 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
         engine.addListener(this)
         engine.start()
         ensureLinkService()
-        updateDictationSetupRow(engine.state)
         render(engine.state)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::dictationSetupRow.isInitialized) updateDictationSetupRow(engine.state)
     }
 
     override fun onStop() {
@@ -158,10 +148,7 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         dashboard.requestLayout()
-        window.decorView.post {
-            updatePreviewTransform()
-            updateDictationSetupRow(engine.state)
-        }
+        window.decorView.post { updatePreviewTransform() }
         engine.onDisplayRotationChanged()
     }
 
@@ -175,7 +162,6 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
             updatePermissionUi()
             ensureLinkService()
             render(engine.state)
-            updateDictationSetupRow(engine.state)
         }
     }
 
@@ -654,7 +640,7 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
 
     private fun buildDictationCard(): LinearLayout {
         val card = newCard(Palette.CARD_DICT_START, Palette.CARD_DICT_END)
-        card.addView(buildCardHeader(R.drawable.ic_keyboard, "Dictado", "Habla y aparece escrito donde tengas el cursor.", null))
+        card.addView(buildCardHeader(R.drawable.ic_dictation, "Dictado", "Habla y aparece escrito donde tengas el cursor.", null))
 
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -691,37 +677,6 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
             topMargin = dp(10)
         })
 
-        dictationSetupRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(this@MainActivity, intArrayOf(0x0F17191F), 14f)
-            setPadding(dp(12), dp(5), dp(6), dp(5))
-            visibility = View.GONE
-        }
-        val setupText = TextView(this).apply {
-            text = "Abre Gboard solo al dictar"
-            applyStyle(R.font.archivo_medium, 12f, Palette.INK_SECONDARY)
-        }
-        val setupBtn = Button(this).apply {
-            text = "Configurar"
-            isAllCaps = false
-            applyStyle(R.font.archivo_semibold, 12f, Palette.INK)
-            background = ripple(
-                roundedBg(this@MainActivity, intArrayOf(0xCCFFFFFF.toInt()), 11f, strokeWidthDp = 1f, strokeColor = 0x2617191F),
-                0x2617191F
-            )
-            stateListAnimator = null
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(36)
-            setPadding(dp(12), 0, dp(12), 0)
-            setOnClickListener { DictationSetupDialog(this@MainActivity).show() }
-        }
-        dictationSetupRow.addView(setupText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        dictationSetupRow.addView(setupBtn)
-        card.addView(dictationSetupRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(9)
-        })
         return card
     }
 
@@ -885,13 +840,16 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
         dictateButton.isEnabled = canDictate
         dictateButton.text = when {
             active -> "Detener dictado"
-            starting -> "Preparando…"
+            starting -> "Iniciando…"
             else -> "Dictar ahora"
         }
         when {
             !connected -> setStyledText(dictateStatus, "Conecta tu PC para dictar.", Palette.INK_SECONDARY)
-            active -> setStyledText(dictateStatus, "Escuchando en tu teléfono. Pulsa «Listo» al terminar.", Palette.INK)
-            starting -> setStyledText(dictateStatus, "Abriendo Gboard en tu teléfono…", Palette.INK_SECONDARY)
+            active -> setStyledText(
+                dictateStatus,
+                "Dictado activo en segundo plano. Puedes apagar la pantalla; pulsa «Detener dictado» para parar.",
+                Palette.INK
+            )
             !state.dictationInputAvailable -> setStyledText(
                 dictateStatus,
                 "La inserción de texto no está lista en tu PC. Revisa /dev/uinput y wl-copy.",
@@ -899,20 +857,11 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
             )
             else -> setStyledText(dictateStatus, "Escribe donde tengas el cursor y pulsa «Dictar ahora».", Palette.INK_SECONDARY)
         }
-        updateDictationSetupRow(state)
     }
 
     private fun setStyledText(view: TextView, text: String, color: Int) {
         if (view.text?.toString() != text) view.text = text
         if (view.currentTextColor != color) view.setTextColor(color)
-    }
-
-    private fun updateDictationSetupRow(state: EngineState) {
-        if (!::dictationSetupRow.isInitialized) return
-        val idle = !state.dictationOn && state.dictationPhase == "idle"
-        val needsSetup = state.connected && idle &&
-            (!GboardAccessibilityService.isEnabled(this) || !Settings.canDrawOverlays(this))
-        dictationSetupRow.visibility = if (needsSetup) View.VISIBLE else View.GONE
     }
 
     private fun onDictateClicked() {

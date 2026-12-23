@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Instala el APK de PocketLink en el teléfono por ADB y deja listos los permisos,
-# el servicio de accesibilidad (para que Gboard se abra solo) y el inicio sobre otras apps.
+# Instala el APK de PocketLink en el teléfono por ADB y deja listos los permisos de
+# micrófono, cámara y notificaciones. El dictado usa el servicio de voz de Google en
+# segundo plano, sin teclado ni servicio de accesibilidad.
 #
 # Uso:
 #   scripts/install-android.sh [ruta-al-apk]
@@ -10,7 +11,6 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APK="${1:-$HERE/android/app/build/outputs/apk/release/app-release.apk}"
 PKG="com.michaellozano.pocketlink"
-COMPONENT="$PKG/$PKG.GboardAccessibilityService"
 ADB="${ADB:-$(command -v adb || true)}"
 
 if [[ -z "$ADB" || ! -x "$ADB" ]]; then
@@ -40,22 +40,6 @@ echo "→ Concediendo permisos"
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO 2>/dev/null || true
 "$ADB" shell pm grant "$PKG" android.permission.CAMERA 2>/dev/null || true
 "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
-"$ADB" shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
-"$ADB" shell appops set "$PKG" USE_FULL_SCREEN_INTENT allow 2>/dev/null || true
-# Permiso de micrófono para Gboard (si la app lo permite por ADB)
-"$ADB" shell pm grant com.google.android.inputmethod.latin android.permission.RECORD_AUDIO 2>/dev/null || true
-
-echo "→ Activando el servicio de accesibilidad de PocketLink"
-CURRENT="$("$ADB" shell settings get secure enabled_accessibility_services | tr -d '\r')"
-if [[ -z "$CURRENT" || "$CURRENT" == "null" ]]; then
-    NEW="$COMPONENT"
-elif [[ ":$CURRENT:" == *":$COMPONENT:"* ]]; then
-    NEW="$CURRENT"
-else
-    NEW="$CURRENT:$COMPONENT"
-fi
-"$ADB" shell settings put secure enabled_accessibility_services "$NEW"
-"$ADB" shell settings put secure accessibility_enabled 1
 
 echo "→ Abriendo PocketLink"
 "$ADB" shell am start -n "$PKG/.MainActivity" >/dev/null

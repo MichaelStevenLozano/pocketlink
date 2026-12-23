@@ -2,13 +2,13 @@ package com.michaellozano.pocketlink
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import okhttp3.OkHttpClient
@@ -101,12 +101,10 @@ class LinkEngine(context: Context) {
     private var cameraStreamingAllowed = false
     private var pendingKeyframe: ByteArray? = null
 
-    // --- Dictado ---
-    private var dictationActivity: DictationActivity? = null
+    // --- Dictado en segundo plano (servicio de voz de Google) ---
     private var resumeMicAfterDictation = false
-    private var pendingStartCheck: Runnable? = null
-    private var pendingStartTimeout: Runnable? = null
-    private var dictationToken = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     // ------------------------------------------------------------------ utilidades de estado
     fun addListener(listener: Listener) {
@@ -130,7 +128,64 @@ class LinkEngine(context: Context) {
         val next = block(state)
         if (next != state) {
             state = next
+            updateMediaLocks(next)
             for (listener in listeners) listener.onEngineState(next)
+        }
+    }
+
+    /**
+     * Mantiene CPU y Wi-Fi despiertos mientras haya cámara, micrófono o dictado activos,
+     * para que todo siga funcionando con la pantalla apagada. La batería del teléfono no es
+     * una preocupación aquí; en reposo no se retiene ningún bloqueo.
+     */
+    private fun updateMediaLocks(st: EngineState) {
+        val needed = st.running && (st.micOn || st.cameraOn || st.dictationOn || st.dictationPhase != "idle")
+        if (needed) {
+            acquireMediaLocks()
+        } else {
+            releaseMediaLocks()
+        }
+    }
+
+    private fun acquireMediaLocks() {
+        try {
+            var wl = wakeLock
+            if (wl == null) {
+                val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+                wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLink:media").apply { setReferenceCounted(false) }
+                wakeLock = wl
+            }
+            if (!wl.isHeld) wl.acquire()
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo adquirir WakeLock", e)
+        }
+        try {
+            var lock = wifiLock
+            if (lock == null) {
+                val wm = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                lock = wm.createWifiLock(mode, "PocketLink:media").apply { setReferenceCounted(false) }
+                wifiLock = lock
+            }
+            if (!lock.isHeld) lock.acquire()
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo adquirir WifiLock", e)
+        }
+    }
+
+    private fun releaseMediaLocks() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
         }
     }
 
@@ -1019,6 +1074,21 @@ class LinkEngine(context: Context) {
     }
 
     // ------------------------------------------------------------------ dictado
+    private val dictationCallbacks = object : GoogleDictation.Callbacks {
+        override fun onDictationText(text: String) {
+            onGoogleDictationText(text)
+        }
+
+        override fun onDictationError(message: String) {
+            onGoogleDictationError(message)
+        }
+
+        override fun onDictationNotice(message: String) {
+            sendNotice(message)
+        }
+    }
+    private val googleDictation: GoogleDictation by lazy { GoogleDictation(appContext, dictationCallbacks) }
+
     fun startLocalDictation() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { startLocalDictation() }
@@ -1028,158 +1098,98 @@ class LinkEngine(context: Context) {
             sendNotice("Conecta tu PC para dictar")
             return
         }
-        if (dictationActivity != null || state.dictationOn || state.dictationPhase != "idle") return
+        if (state.dictationOn || state.dictationPhase != "idle") return
         beginDictation()
     }
 
     private fun startDictationFromRemote() {
         if (!authed || !state.connected) return
-        if (dictationActivity != null || state.dictationOn || state.dictationPhase == "starting") return
+        if (state.dictationOn || state.dictationPhase != "idle") return
         beginDictation()
     }
 
     private fun beginDictation() {
         if (state.micOn) {
+            // El micrófono del PC y el reconocedor no deben competir por el micrófono físico.
             resumeMicAfterDictation = true
             applyMicInternal(false, fromRemote = false)
         } else {
             resumeMicAfterDictation = false
         }
-        updateState { it.copy(dictationOn = false, dictationPhase = "starting", notice = null) }
-        val token = ++dictationToken
-        val intent = Intent(appContext, DictationActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(DictationActivity.EXTRA_TOKEN, token)
-        }
-        try {
-            appContext.startActivity(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "No se pudo lanzar DictationActivity", e)
-        }
-        scheduleStartFallbacks()
-    }
-
-    private fun scheduleStartFallbacks() {
-        cancelStartFallbacks()
-        val check = Runnable {
-            pendingStartCheck = null
-            if (state.dictationPhase == "starting" && dictationActivity == null && authed) {
-                LinkService.showDictationFallback(appContext, state.pcName ?: "tu PC")
+        val language = prefs.dictationLanguage.ifBlank { "es-ES" }
+        val started = googleDictation.start(language)
+        if (!started) {
+            updateState {
+                it.copy(
+                    dictationOn = false,
+                    dictationPhase = "idle",
+                    notice = "El dictado de Google no está disponible en este teléfono",
+                    noticeSeq = ++noticeSeq
+                )
             }
-        }
-        pendingStartCheck = check
-        mainHandler.postDelayed(check, 900)
-
-        val timeout = Runnable {
-            pendingStartTimeout = null
-            if (state.dictationPhase == "starting" && dictationActivity == null) {
-                LinkService.cancelDictationFallback(appContext)
-                updateState {
-                    it.copy(
-                        dictationOn = false,
-                        dictationPhase = "idle",
-                        notice = "No se pudo abrir el dictado. Activa «Mostrar sobre otras apps» en PocketLink.",
-                        noticeSeq = ++noticeSeq
-                    )
-                }
-                if (authed) {
-                    sendJson(
-                        JSONObject().put("type", "dictation_state").put("state", "error")
-                            .put("message", "No se pudo abrir el dictado en el teléfono")
-                    )
-                }
-                maybeResumeMicAfterDictation()
+            if (authed) {
+                sendJson(
+                    JSONObject().put("type", "dictation_state").put("state", "error")
+                        .put("message", "El dictado de Google no está disponible en este teléfono")
+                )
             }
-        }
-        pendingStartTimeout = timeout
-        mainHandler.postDelayed(timeout, 5000)
-    }
-
-    private fun cancelStartFallbacks() {
-        pendingStartCheck?.let { mainHandler.removeCallbacks(it) }
-        pendingStartTimeout?.let { mainHandler.removeCallbacks(it) }
-        pendingStartCheck = null
-        pendingStartTimeout = null
-    }
-
-    /** DictationActivity avisa al mostrarse. */
-    fun bindDictationActivity(activity: DictationActivity, token: Int = -1) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { bindDictationActivity(activity, token) }
+            maybeResumeMicAfterDictation()
             return
         }
-        if (!authed || !state.connected || (token != -1 && token != dictationToken)) {
-            activity.finishSilently()
-            return
-        }
-        dictationActivity = activity
-        cancelStartFallbacks()
-        LinkService.cancelDictationFallback(appContext)
         updateState { it.copy(dictationOn = true, dictationPhase = "listening", notice = null) }
-        sendJson(JSONObject().put("type", "dictation_state").put("state", "listening"))
+        if (authed) sendJson(JSONObject().put("type", "dictation_state").put("state", "listening"))
     }
 
-    fun sendDictationUpdate(text: String) {
-        if (!authed || !state.dictationOn) return
+    private fun onGoogleDictationText(text: String) {
+        if (!authed || (!state.dictationOn && state.dictationPhase == "idle")) return
         sendJson(JSONObject().put("type", "dictation_update").put("text", text))
     }
 
-    /** La actividad de dictado terminó (Listo, atrás o cierre por pérdida de conexión). */
-    fun onDictationFinished(activity: DictationActivity, text: String, cancelled: Boolean) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { onDictationFinished(activity, text, cancelled) }
-            return
+    private fun onGoogleDictationError(message: String) {
+        if (state.dictationOn || state.dictationPhase != "idle") {
+            googleDictation.stop()
+            updateState {
+                it.copy(
+                    dictationOn = false,
+                    dictationPhase = "idle",
+                    notice = message,
+                    noticeSeq = ++noticeSeq
+                )
+            }
+            if (authed) {
+                sendJson(JSONObject().put("type", "dictation_state").put("state", "error").put("message", message))
+            }
+            maybeResumeMicAfterDictation()
+        } else {
+            sendNotice(message)
         }
-        if (dictationActivity === activity) dictationActivity = null
-        finishDictationState(text, cancelled)
     }
 
-    fun unbindDictationActivity(activity: DictationActivity) {
-        if (dictationActivity === activity) dictationActivity = null
-    }
-
-    private fun finishDictationState(text: String, cancelled: Boolean) {
-        cancelStartFallbacks()
-        LinkService.cancelDictationFallback(appContext)
+    /** Detiene la sesión de dictado y envía el texto final (o cancelación) al PC. */
+    private fun stopBackgroundDictation() {
+        val text = googleDictation.stop()
         val wasActive = state.dictationOn || state.dictationPhase != "idle"
         updateState { it.copy(dictationOn = false, dictationPhase = "idle") }
         if (authed && wasActive) {
-            if (cancelled) {
-                sendJson(JSONObject().put("type", "dictation_cancel"))
-            } else {
-                sendJson(JSONObject().put("type", "dictation_done").put("text", text))
-            }
+            sendJson(JSONObject().put("type", "dictation_done").put("text", text))
         }
         maybeResumeMicAfterDictation()
     }
 
+    /** Botón «Detener dictado» de la app o acción de la notificación. */
     fun stopDictationRequestedByPhone() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { stopDictationRequestedByPhone() }
             return
         }
-        val activity = dictationActivity
-        if (activity != null) {
-            activity.finishWithDone()
-        } else {
-            stopDictationFromRemote()
+        if (state.dictationOn || state.dictationPhase != "idle" || googleDictation.isActive) {
+            stopBackgroundDictation()
         }
     }
 
     private fun stopDictationFromRemote() {
-        val activity = dictationActivity
-        if (activity != null) {
-            activity.finishWithDone()
-            return
-        }
-        val wasStarting = state.dictationPhase == "starting"
-        if (wasStarting) dictationToken++ // invalida un lanzamiento que aún no ha mostrado su actividad
-        cancelStartFallbacks()
-        LinkService.cancelDictationFallback(appContext)
-        if (state.dictationOn || state.dictationPhase != "idle") {
-            updateState { it.copy(dictationOn = false, dictationPhase = "idle") }
-            if (authed) sendJson(JSONObject().put("type", "dictation_state").put("state", "idle"))
-            maybeResumeMicAfterDictation()
+        if (state.dictationOn || state.dictationPhase != "idle" || googleDictation.isActive) {
+            stopBackgroundDictation()
         }
     }
 
@@ -1192,11 +1202,10 @@ class LinkEngine(context: Context) {
     }
 
     private fun finishDictationSilently() {
-        cancelStartFallbacks()
-        LinkService.cancelDictationFallback(appContext)
-        val activity = dictationActivity
-        dictationActivity = null
-        activity?.finishSilently()
+        if (googleDictation.isActive || state.dictationOn || state.dictationPhase != "idle") {
+            googleDictation.stop()
+            updateState { it.copy(dictationOn = false, dictationPhase = "idle") }
+        }
     }
 
     // ------------------------------------------------------------------ limpieza

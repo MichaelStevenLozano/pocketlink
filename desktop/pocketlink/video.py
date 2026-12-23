@@ -1,4 +1,15 @@
-"""Cámara virtual: H.264 del teléfono -> ffmpeg -> v4l2loopback (o archivo de prueba)."""
+"""Cámara virtual: H.264 del teléfono -> ffmpeg -> v4l2loopback (o archivo de prueba).
+
+Arquitectura para v4l2loopback:
+  decodificador ffmpeg (H.264 -> raw yuv420p 1280x720 con rotación/escala)
+      | tubería de fotogramas completos
+      v
+  sumidero ffmpeg persistente (rawvideo -> /dev/video10)
+
+El sumidero se abre una sola vez al activar la cámara y permanece abierto hasta apagarla.
+Así, al girar el teléfono o cambiar de lente solo se reinicia el decodificador y las
+aplicaciones que están usando la webcam (Discord, navegador, OBS…) no pierden el dispositivo.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +24,7 @@ from pathlib import Path
 log = logging.getLogger("pocketlink.video")
 
 OUT_W, OUT_H = 1280, 720
+FRAME_BYTES = OUT_W * OUT_H * 3 // 2  # yuv420p
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 
 
@@ -63,7 +75,7 @@ def rotation_filter(rotation: int) -> str:
 
 
 class VideoService:
-    """Gestiona el proceso ffmpeg que alimenta la cámara virtual.
+    """Gestiona los procesos ffmpeg que alimentan la cámara virtual.
 
     ``POCKETLINK_VIDEO_SINK`` permite usar un archivo (.jpg o .yuv) en pruebas y
     desarrollo cuando no hay v4l2loopback disponible.
@@ -75,14 +87,21 @@ class VideoService:
         self.device: str | None = None
         self.last_error: str | None = None
         self.proc: asyncio.subprocess.Process | None = None
+        self._sink_proc: asyncio.subprocess.Process | None = None
         self._queue: asyncio.Queue[bytes | None] | None = None
         self._writer_task: asyncio.Task | None = None
         self._stderr_task: asyncio.Task | None = None
         self._monitor_task: asyncio.Task | None = None
+        self._pump_task: asyncio.Task | None = None
+        self._sink_stderr_task: asyncio.Task | None = None
+        self._sink_monitor_task: asyncio.Task | None = None
         self._stderr_tail: list[str] = []
+        self._decoder_stderr_tail: list[str] = []
+        self._sink_stderr_tail: list[str] = []
         self._stopping = False
         self._rotation = 0
         self._on_error = None
+        self._dump_file = None
         self.running = False
         self.accepting = False
         self.started_at: float = 0.0
@@ -115,10 +134,10 @@ class VideoService:
     def set_error_callback(self, callback) -> None:
         self._on_error = callback
 
-    # -- ciclo de vida del proceso ffmpeg ---------------------------------
-    def _build_command(self, rotation: int) -> list[str]:
-        vf = rotation_filter(rotation)
-        read_opts = [
+    # -- comandos ffmpeg ---------------------------------------------------
+    def _decoder_options(self, rotation: int) -> list[str]:
+        return [
+            FFMPEG,
             "-hide_banner",
             "-loglevel",
             "error",
@@ -130,36 +149,122 @@ class VideoService:
             "0",
             "-probesize",
             "32",
+            # La entrada es H.264 crudo por tubería: fijamos 30 fps para que ffmpeg no
+            # descarte fotogramas por una estimación de cadencia errónea (causa original
+            # de que la webcam no entregara imagen a Discord).
+            "-framerate",
+            "30",
             "-f",
             "h264",
             "-i",
             "pipe:0",
             "-an",
             "-vf",
-            vf,
+            rotation_filter(rotation),
+            "-fps_mode",
+            "passthrough",
         ]
-        if self.test_sink:
-            suffix = self.test_sink.lower()
-            if suffix.endswith((".jpg", ".jpeg")):
-                return [FFMPEG, *read_opts, "-f", "image2", "-update", "1", "-q:v", "4", "-y", self.test_sink]
-            return [FFMPEG, *read_opts, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-y", self.test_sink]
+
+    def _build_test_command(self, rotation: int) -> list[str]:
+        base = self._decoder_options(rotation)
+        suffix = (self.test_sink or "").lower()
+        if suffix.endswith((".jpg", ".jpeg")):
+            return [*base, "-f", "image2", "-update", "1", "-q:v", "4", "-y", self.test_sink]
+        return [*base, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-y", self.test_sink]
+
+    def _build_sink_command(self) -> list[str]:
         if not self.device:
             raise VideoError("No hay cámara virtual v4l2loopback disponible")
-        return [FFMPEG, *read_opts, "-vcodec", "rawvideo", "-pix_fmt", "yuv420p", "-f", "v4l2", self.device]
+        return [
+            FFMPEG,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-video_size",
+            f"{OUT_W}x{OUT_H}",
+            "-framerate",
+            "30",
+            "-i",
+            "pipe:0",
+            "-an",
+            "-fps_mode",
+            "passthrough",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "v4l2",
+            self.device,
+        ]
 
+    # -- ciclo de vida -----------------------------------------------------
     async def start(self, rotation: int = 0) -> None:
-        await self.stop()
-        if not self.test_sink:
+        self._rotation = rotation
+        if self.test_sink:
+            await self.stop()
+            await self._start_test_sink(rotation)
+            return
+        if not self.device:
             self.detect(fallback=True)
         if not self.device:
             raise VideoError(self.last_error or "v4l2loopback no está disponible")
-        cmd = self._build_command(rotation)
-        self._rotation = rotation
         self._stopping = False
-        self._stderr_tail.clear()
+        # Solo reiniciamos el decodificador; el sumidero v4l2 sigue abierto si ya lo estaba.
+        await self._stop_decoder()
+        self._decoder_stderr_tail.clear()
         self._queue = asyncio.Queue(maxsize=8)
         try:
-            self.proc = await asyncio.create_subprocess_exec(
+            await self._ensure_sink()
+        except VideoError:
+            self._queue = None
+            raise
+        cmd = self._decoder_options(rotation) + ["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=64 * 1024,
+            )
+        except OSError as exc:
+            await self._stop_sink()
+            raise VideoError(f"No se pudo iniciar ffmpeg: {exc}") from exc
+        self.proc = proc
+        self.running = True
+        self.accepting = False
+        self.started_at = time.monotonic()
+        self._writer_task = asyncio.create_task(self._writer_loop(proc, self._queue), name="pocketlink-video-writer")
+        self._stderr_task = asyncio.create_task(
+            self._stderr_loop(proc, self._decoder_stderr_tail), name="pocketlink-video-stderr"
+        )
+        self._pump_task = asyncio.create_task(self._pump_loop(proc), name="pocketlink-video-pump")
+        self._monitor_task = asyncio.create_task(self._monitor_decoder(proc), name="pocketlink-video-monitor")
+        # Si ffmpeg no puede abrir la entrada sale casi de inmediato.
+        await asyncio.sleep(0.06)
+        if proc.returncode is not None and not self._stopping:
+            await asyncio.sleep(0.02)
+            msg = self._decoder_error_text() or "ffmpeg terminó al iniciar la cámara virtual"
+            await self._stop_decoder()
+            await self._stop_sink()
+            self.running = False
+            raise VideoError(msg)
+        self._open_dump()
+        log.info("Cámara virtual iniciada (%s, rotación %s°)", self.description(), rotation)
+
+    async def _start_test_sink(self, rotation: int) -> None:
+        self._stopping = False
+        self._stderr_tail.clear()
+        self._decoder_stderr_tail.clear()
+        self._queue = asyncio.Queue(maxsize=8)
+        cmd = self._build_test_command(rotation)
+        try:
+            proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
@@ -167,30 +272,97 @@ class VideoService:
                 limit=64 * 1024,
             )
         except OSError as exc:
+            self._queue = None
             raise VideoError(f"No se pudo iniciar ffmpeg: {exc}") from exc
+        self.proc = proc
         self.running = True
         self.accepting = False
         self.started_at = time.monotonic()
-        self._writer_task = asyncio.create_task(self._writer_loop(), name="pocketlink-video-writer")
-        self._stderr_task = asyncio.create_task(self._stderr_loop(), name="pocketlink-video-stderr")
-        self._monitor_task = asyncio.create_task(self._monitor(), name="pocketlink-video-monitor")
-        # Si ffmpeg no puede abrir el dispositivo sale casi de inmediato.
+        self._writer_task = asyncio.create_task(self._writer_loop(proc, self._queue), name="pocketlink-video-writer")
+        self._stderr_task = asyncio.create_task(
+            self._stderr_loop(proc, self._stderr_tail), name="pocketlink-video-stderr"
+        )
+        self._monitor_task = asyncio.create_task(self._monitor_test(proc), name="pocketlink-video-monitor")
         await asyncio.sleep(0.06)
-        if self.proc.returncode is not None and not self._stopping:
+        if proc.returncode is not None and not self._stopping:
             await asyncio.sleep(0.02)
-            msg = self._error_text()
+            msg = self._error_text(self._stderr_tail) or "ffmpeg terminó al iniciar la cámara virtual"
             self.running = False
-            raise VideoError(msg or "ffmpeg terminó al iniciar la cámara virtual")
+            await self._stop_decoder()
+            raise VideoError(msg)
+        self._open_dump()
         log.info("Cámara virtual iniciada (%s, rotación %s°)", self.description(), rotation)
 
-    async def _writer_loop(self) -> None:
-        assert self._queue is not None and self.proc is not None and self.proc.stdin is not None
-        stdin = self.proc.stdin
+    def _open_dump(self) -> None:
+        dump_path = os.environ.get("POCKETLINK_DUMP_H264")
+        if dump_path and self._dump_file is None:
+            try:
+                self._dump_file = open(dump_path, "ab")
+            except OSError:
+                self._dump_file = None
+
+    # -- sumidero v4l2 persistente ----------------------------------------
+    async def _ensure_sink(self) -> None:
+        proc = self._sink_proc
+        if proc is not None and proc.returncode is None and proc.stdin is not None:
+            return
+        await self._stop_sink()
+        cmd = self._build_sink_command()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                limit=64 * 1024,
+            )
+        except OSError as exc:
+            raise VideoError(f"No se pudo iniciar la salida v4l2: {exc}") from exc
+        self._sink_proc = proc
+        self._sink_stderr_task = asyncio.create_task(
+            self._stderr_loop(proc, self._sink_stderr_tail), name="pocketlink-video-sink-stderr"
+        )
+        self._sink_monitor_task = asyncio.create_task(self._monitor_sink(proc), name="pocketlink-video-sink-monitor")
+        await asyncio.sleep(0.06)
+        if proc.returncode is not None:
+            msg = self._sink_error_text() or "v4l2loopback rechazó la cámara virtual"
+            self._sink_proc = None
+            raise VideoError(msg)
+
+    async def _pump_loop(self, proc: asyncio.subprocess.Process) -> None:
+        sink = self._sink_proc
+        if sink is None or sink.stdin is None or proc.stdout is None:
+            return
+        stdin = sink.stdin
+        out = proc.stdout
         try:
             while True:
-                item = await self._queue.get()
+                try:
+                    frame = await out.readexactly(FRAME_BYTES)
+                except (asyncio.IncompleteReadError, ConnectionResetError):
+                    # El decodificador se detuvo (cambio de rotación o fin): descartamos
+                    # el fotograma parcial para no desalinear el sumidero.
+                    break
+                stdin.write(frame)
+                await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError, asyncio.CancelledError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Bomba de vídeo detenida: %s", exc)
+
+    # -- lectura de entrada / stderr --------------------------------------
+    async def _writer_loop(self, proc: asyncio.subprocess.Process, queue: asyncio.Queue[bytes | None]) -> None:
+        if proc.stdin is None:
+            return
+        stdin = proc.stdin
+        try:
+            while True:
+                item = await queue.get()
                 if item is None:
                     break
+                if self._dump_file is not None:
+                    self._dump_file.write(item)
+                    self._dump_file.flush()
                 stdin.write(item)
                 await stdin.drain()
         except (BrokenPipeError, ConnectionResetError, asyncio.CancelledError):
@@ -201,27 +373,27 @@ class VideoService:
             with contextlib.suppress(Exception):
                 stdin.close()
 
-    async def _stderr_loop(self) -> None:
-        assert self.proc is not None and self.proc.stderr is not None
+    async def _stderr_loop(self, proc: asyncio.subprocess.Process, tail: list[str]) -> None:
+        if proc.stderr is None:
+            return
         try:
             while True:
-                line = await self.proc.stderr.readline()
+                line = await proc.stderr.readline()
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
                 if text:
-                    self._stderr_tail.append(text)
-                    if len(self._stderr_tail) > 8:
-                        self._stderr_tail.pop(0)
+                    tail.append(text)
+                    if len(tail) > 8:
+                        tail.pop(0)
                     log.debug("ffmpeg: %s", text)
         except (asyncio.CancelledError, Exception):
             pass
 
-    def _error_text(self) -> str:
-        if not self._stderr_tail:
-            return "ffmpeg no pudo iniciar la salida de vídeo"
-        msg = self._stderr_tail[-1]
-        # Traduce los errores más comunes de ffmpeg a algo accionable.
+    def _error_text(self, tail: list[str]) -> str | None:
+        if not tail:
+            return None
+        msg = tail[-1]
         low = msg.lower()
         if "no such file" in low or "cannot open" in low:
             return f"No se pudo abrir la cámara virtual ({msg})"
@@ -229,24 +401,63 @@ class VideoService:
             return f"La cámara virtual está ocupada ({msg})"
         return f"ffmpeg: {msg}"
 
-    async def _monitor(self) -> None:
-        proc = self.proc
-        if proc is None:
-            return
+    def _decoder_error_text(self) -> str | None:
+        return self._error_text(self._decoder_stderr_tail)
+
+    def _sink_error_text(self) -> str | None:
+        return self._error_text(self._sink_stderr_tail)
+
+    # -- monitores ---------------------------------------------------------
+    async def _monitor_decoder(self, proc: asyncio.subprocess.Process) -> None:
         try:
-            rc = await proc.wait()
+            await proc.wait()
         except asyncio.CancelledError:
             return
         await asyncio.sleep(0.05)
         if self._stopping or proc is not self.proc:
             return
         self.running = False
-        self.last_error = self._error_text()
-        log.warning("ffmpeg terminó inesperadamente (rc=%s): %s", rc, self.last_error)
+        self.last_error = (
+            self._decoder_error_text()
+            or (self._sink_error_text() if self._sink_proc is None or self._sink_proc.returncode is not None else None)
+            or "ffmpeg no pudo continuar con la salida de vídeo"
+        )
+        log.warning("Decodificador de vídeo terminó inesperadamente: %s", self.last_error)
         if self._on_error:
             with contextlib.suppress(Exception):
                 self._on_error(self.last_error)
 
+    async def _monitor_test(self, proc: asyncio.subprocess.Process) -> None:
+        try:
+            await proc.wait()
+        except asyncio.CancelledError:
+            return
+        await asyncio.sleep(0.05)
+        if self._stopping or proc is not self.proc:
+            return
+        self.running = False
+        self.last_error = self._error_text(self._stderr_tail) or "ffmpeg terminó inesperadamente"
+        log.warning("Salida de vídeo de prueba terminó: %s", self.last_error)
+        if self._on_error:
+            with contextlib.suppress(Exception):
+                self._on_error(self.last_error)
+
+    async def _monitor_sink(self, proc: asyncio.subprocess.Process) -> None:
+        try:
+            await proc.wait()
+        except asyncio.CancelledError:
+            return
+        await asyncio.sleep(0.04)
+        if self._stopping or proc is not self._sink_proc:
+            return
+        self.running = False
+        self.last_error = self._sink_error_text() or "La cámara virtual v4l2loopback se cerró"
+        log.warning("Sumidero v4l2 terminó inesperadamente: %s", self.last_error)
+        if self._on_error:
+            with contextlib.suppress(Exception):
+                self._on_error(self.last_error)
+
+    # -- alimentación ------------------------------------------------------
     def feed(self, payload: bytes, keyframe: bool = False) -> bool:
         """Encola un fotograma H.264. Devuelve False si se descartó por saturación."""
         if not self.running or self._queue is None:
@@ -265,27 +476,27 @@ class VideoService:
                     return True
             return False
 
-    async def stop(self) -> None:
-        self._stopping = True
-        self.running = False
+    # -- parada ------------------------------------------------------------
+    async def _stop_decoder(self) -> None:
         proc = self.proc
         self.proc = None
-        tasks = [t for t in (self._writer_task, self._stderr_task, self._monitor_task) if t]
-        self._writer_task = self._stderr_task = self._monitor_task = None
-        if self._queue is not None:
+        queue = self._queue
+        tasks = [t for t in (self._writer_task, self._stderr_task, self._monitor_task, self._pump_task) if t]
+        self._writer_task = self._stderr_task = self._monitor_task = self._pump_task = None
+        if queue is not None:
             with contextlib.suppress(asyncio.QueueFull):
-                self._queue.put_nowait(None)
+                queue.put_nowait(None)
         if proc is not None:
             if proc.stdin is not None:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
             try:
-                await asyncio.wait_for(proc.wait(), timeout=1.5)
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
             except asyncio.TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
                     proc.terminate()
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    await asyncio.wait_for(proc.wait(), timeout=0.8)
                 except asyncio.TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
@@ -299,3 +510,43 @@ class VideoService:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         self._queue = None
+
+    async def _stop_sink(self) -> None:
+        proc = self._sink_proc
+        self._sink_proc = None
+        tasks = [t for t in (self._sink_stderr_task, self._sink_monitor_task) if t]
+        self._sink_stderr_task = self._sink_monitor_task = None
+        if proc is not None:
+            if proc.stdin is not None:
+                with contextlib.suppress(Exception):
+                    proc.stdin.close()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=1.2)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=0.8)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(Exception):
+                        await proc.wait()
+        for task in tasks:
+            if task is not asyncio.current_task():
+                task.cancel()
+        for task in tasks:
+            if task is not asyncio.current_task():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    async def stop(self) -> None:
+        self._stopping = True
+        self.running = False
+        self.accepting = False
+        await self._stop_decoder()
+        await self._stop_sink()
+        if self._dump_file is not None:
+            with contextlib.suppress(Exception):
+                self._dump_file.close()
+            self._dump_file = None

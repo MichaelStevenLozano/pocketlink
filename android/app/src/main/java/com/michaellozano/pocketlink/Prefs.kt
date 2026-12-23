@@ -42,6 +42,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("onboarding_requested", false)
         set(value) = sp.edit().putBoolean("onboarding_requested", value).apply()
 
+    /** Idioma del dictado continuo (etiqueta BCP-47; por defecto español). */
+    var dictationLanguage: String
+        get() = sp.getString("dictation_language", "es-ES") ?: "es-ES"
+        set(value) = sp.edit().putString("dictation_language", value).apply()
+
     /** Configuración empujada por el PC a través de ADB (USB). */
     fun saveUsbConfig(host: String, port: Int, newToken: String, pcId: String, pcName: String) {
         val pcChanged = this.pcId.isNotEmpty() && this.pcId != pcId
