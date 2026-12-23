@@ -228,12 +228,22 @@ class DictationInjector:
         paste_shortcut: str = "ctrl+v",
         clipboard: Clipboard | None = None,
         keyboard_factory: Callable[[], UInputKeyboard] | None = None,
+        clipboard_settle: float = 0.08,
+        paste_settle: float = 0.26,
     ) -> None:
         self.on_state = on_state
         self.paste_shortcut = paste_shortcut
         self.clipboard = clipboard if clipboard is not None else Clipboard()
         self._keyboard_factory = keyboard_factory or (lambda: UInputKeyboard(paste_shortcut))
+        # En Wayland el contenido de xclip llega al portapapeles nativo de forma
+        # asíncrona, y una app puede tardar en leer el portapapeles después de
+        # recibir Ctrl+V. Sin estas esperas, la siguiente actualización parcial
+        # sustituye el portapapeles antes de que la app lo lea: pega el delta
+        # equivocado y el texto se duplica o se borra parte del anterior.
+        self.clipboard_settle = clipboard_settle
+        self.paste_settle = paste_settle
         self._queue: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._deferred: tuple[str, object] | None = None
         self._thread: threading.Thread | None = None
         self._keyboard: UInputKeyboard | None = None
         self._keyboard_ready = False
@@ -291,10 +301,37 @@ class DictationInjector:
         return f"{board} + {clip} ({self.paste_shortcut})"
 
     # -- bucle del hilo ----------------------------------------------------
+    def _next_command(self) -> tuple[str, object]:
+        """Siguiente comando, fusionando actualizaciones parciales pendientes.
+
+        Si el hilo va por detrás del dictado, solo importa la última actualización
+        completa: aplicar las intermedias solo genera más pegados/retrocesos y
+        aumenta el riesgo de desincronizar el texto de la ventana.
+        """
+        if self._deferred is not None:
+            cmd, arg = self._deferred
+            self._deferred = None
+            return cmd, arg
+        cmd, arg = self._queue.get()
+        if cmd != "update":
+            return cmd, arg
+        while True:
+            try:
+                ncmd, narg = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if ncmd == "update":
+                arg = narg
+                self._queue.task_done()
+            else:
+                self._deferred = (ncmd, narg)
+                break
+        return cmd, arg
+
     def _run(self) -> None:
         self._init_keyboard()
         while True:
-            cmd, arg = self._queue.get()
+            cmd, arg = self._next_command()
             try:
                 if cmd == "update":
                     self._apply_text(str(arg), is_final=False)
@@ -361,12 +398,14 @@ class DictationInjector:
         assert self._keyboard is not None
         if removed:
             self._keyboard.backspaces(removed)
-            time.sleep(0.01)
+            time.sleep(0.015)
         if delta:
             self.clipboard.set_text(delta)
-            time.sleep(0.025)
+            if self.clipboard_settle > 0:
+                time.sleep(self.clipboard_settle)
             self._keyboard.paste()
-            time.sleep(0.045)
+            if self.paste_settle > 0:
+                time.sleep(self.paste_settle)
         self._injected = text
 
     def _restore_clipboard(self) -> None:

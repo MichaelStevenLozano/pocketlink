@@ -44,6 +44,7 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
     private var networkNoticeSent = false
     private var languageTag = "es-ES"
     private var sessionToken = 0
+    private var pendingSegmentReset = false
 
     val isActive: Boolean get() = active
 
@@ -68,6 +69,7 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         consecutiveErrors = 0
         restartScheduled = false
         networkNoticeSent = false
+        pendingSegmentReset = false
         sessionToken++
         if (!createRecognizer()) {
             active = false
@@ -148,6 +150,7 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
             r = recognizer
         }
         if (r == null) return
+        pendingSegmentReset = false
         try {
             r.startListening(buildIntent())
             listening = true
@@ -213,10 +216,10 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
     }
 
     override fun onBeginningOfSpeech() {
-        if (!active) return
-        // La sesión continua de Google entrega cada frase como un segmento nuevo
-        // en onPartialResults; al empezar el siguiente, confirmamos el anterior.
-        commitPartial()
+        // No confirmamos aquí: en una misma sesión continua Google emite varios
+        // onBeginningOfSpeech/onEndOfSpeech (pausas, ruido) sin cerrar el
+        // segmento, y sus parciales siguen siendo acumulativos. Confirmar aquí
+        // duplicaba el prefijo ya dictado.
     }
 
     override fun onRmsChanged(rmsdB: Float) {}
@@ -290,6 +293,7 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         listening = false
         consecutiveErrors = 0
         networkNoticeSent = false
+        pendingSegmentReset = false
         val segment = extract(results) ?: partial
         if (segment.isNotBlank()) commitSegment(segment) else {
             partial = ""
@@ -304,7 +308,24 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         if (!active) return
         consecutiveErrors = 0
         networkNoticeSent = false
-        val segment = extract(partialResults) ?: return
+        val segment = extract(partialResults)
+        if (segment == null) {
+            // Google avisa del fin de un segmento con un parcial vacío antes
+            // de empezar el siguiente (tras una pausa larga). Confirmamos el
+            // anterior cuando llegue el primer texto del nuevo segmento, no
+            // aquí, para no perderlo si el servicio se recupera sin cambiar.
+            if (partial.isNotEmpty()) pendingSegmentReset = true
+            return
+        }
+        if (pendingSegmentReset) {
+            if (partial.isNotEmpty()) {
+                committed = joinSegments(committed, partial)
+            }
+            pendingSegmentReset = false
+        }
+        // Dentro del mismo segmento el parcial puede crecer, acortarse o
+        // revisar palabras anteriores (p. ej. añadir la primera palabra que
+        // faltaba o cambiar mayúsculas/acentos); siempre sustituye al parcial.
         partial = segment
         publish()
     }

@@ -1,3 +1,4 @@
+import threading
 import time
 import unittest
 from unittest import mock
@@ -47,6 +48,8 @@ def make_injector(clipboard=None, keyboard=None, events=None, **kwargs):
     clipboard = clipboard or FakeClipboard()
     keyboard = keyboard or FakeKeyboard()
     events = events if events is not None else []
+    kwargs.setdefault("clipboard_settle", 0.0)
+    kwargs.setdefault("paste_settle", 0.0)
     injector = DictationInjector(
         on_state=events.append,
         clipboard=clipboard,
@@ -63,7 +66,9 @@ class InjectorTests(unittest.TestCase):
         self.assertTrue(inj.wait_idle(2.0))
         self.assertTrue(kb.opened)
         inj.feed("Hola ")
+        self.assertTrue(inj.wait_idle(2.0))
         inj.feed("Hola mundo")
+        self.assertTrue(inj.wait_idle(2.0))
         inj.finish("Hola mundo.")
         self.assertTrue(inj.wait_idle(3.0))
         self.assertEqual(clip.set_calls, ["Hola ", "mundo", ".", "previo"])
@@ -76,6 +81,7 @@ class InjectorTests(unittest.TestCase):
         inj, clip, kb, _ = make_injector()
         inj.start()
         inj.feed("Hola mundo")
+        self.assertTrue(inj.wait_idle(2.0))
         inj.feed("Hola mun")
         inj.finish("Hola mun")
         self.assertTrue(inj.wait_idle(3.0))
@@ -89,6 +95,7 @@ class InjectorTests(unittest.TestCase):
         inj, clip, kb, _ = make_injector()
         inj.start()
         inj.feed("abc")
+        self.assertTrue(inj.wait_idle(2.0))
         inj.cancel()
         self.assertTrue(inj.wait_idle(3.0))
         backspaces = [c[1] for c in kb.calls if c[0] == "backspaces"]
@@ -108,6 +115,37 @@ class InjectorTests(unittest.TestCase):
         self.assertFalse(inj.ready)
         inj.stop()
         self.assertTrue(kb.closed)
+
+    def test_coalesces_pending_updates_to_avoid_clipboard_races(self):
+        class BlockingClipboard(FakeClipboard):
+            def __init__(self):
+                super().__init__()
+                self.first_delta = threading.Event()
+                self.release = threading.Event()
+                self._block_next = True
+
+            def set_text(self, text):
+                if self._block_next and text != "previo":
+                    self._block_next = False
+                    self.first_delta.set()
+                    self.release.wait(2.0)
+                super().set_text(text)
+
+        clip = BlockingClipboard()
+        inj, _, kb, _ = make_injector(clipboard=clip)
+        inj.start()
+        self.assertTrue(inj.wait_idle(2.0))
+        inj.feed("Hola")
+        self.assertTrue(clip.first_delta.wait(2.0))
+        inj.feed("Hola mundo")
+        inj.feed("Hola mundo cruel")
+        clip.release.set()
+        inj.finish("Hola mundo cruel")
+        self.assertTrue(inj.wait_idle(3.0))
+        self.assertEqual(kb.calls.count(("paste",)), 2)
+        self.assertEqual(clip.set_calls, ["Hola", " mundo cruel", "previo"])
+        self.assertEqual(clip.text, "previo")
+        inj.stop()
 
     def test_shortcut_validation(self):
         inj, _, _, _ = make_injector(paste_shortcut="ctrl+v")
