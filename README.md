@@ -21,6 +21,10 @@ Esta versión corrige los problemas detectados tras la 1.0.0:
 * **Rendimiento de la cámara:** decodificador y sumidero suman ~21 % de un núcleo con 720p30 (el sumidero v4l2 ~3 %); en reposo no queda ningún proceso ffmpeg.
 * **Atajo:** el atajo por defecto es **Ctrl + Alt + M** (`Ctrl+Alt+D` estaba ocupado por otro componente del escritorio en el equipo de pruebas). El instalador migra configuraciones antiguas.
 
+### Por qué parpadeaba el dock al dictar (corregido en 1.1.0)
+
+En la 1.0.0 cada inicio de dictado lanzaba una actividad `DictationActivity` con `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`, abría el teclado de Gboard y, al terminar, cerraba la actividad. Ese ciclo de crear y destruir una actividad y una ventana de teclado —repetido en cada sesión— provocaba la animación de abrir/cerrar ventana en el dock/recents. En la 1.1.0 se eliminaron `DictationActivity` y `GboardAccessibilityService`: el dictado vive en `LinkService` con `SpeechRecognizer` y **no crea ni cierra ninguna actividad, tarea, ventana ni teclado**. La única señal visible es la notificación permanente existente, que se actualiza en el sitio (mismo `id`, sin heads-up). En el PC, el dictado solo usa `wl-copy` (ayudante de portapapeles sin ventana) y el teclado virtual `/dev/uinput`; tampoco abre ventanas en el dock.
+
 ---
 
 ## Funciones
