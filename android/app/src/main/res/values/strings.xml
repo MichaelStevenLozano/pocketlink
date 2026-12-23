@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketLink</string>
+    <string name="accessibility_label">Dictado automático de PocketLink</string>
+    <string name="accessibility_description">Permite que PocketLink pulse el micrófono de Gboard cuando inicias un dictado desde tu PC. Solo actúa mientras la pantalla de dictado de PocketLink está abierta.</string>
+    <string name="channel_status">Estado de PocketLink</string>
+    <string name="channel_status_desc">Conexión con el PC y notificación permanente mientras PocketLink está abierto.</string>
+    <string name="channel_dictation">Dictado remoto</string>
+    <string name="channel_dictation_desc">Aviso para abrir el dictado de Gboard cuando lo pides desde el PC.</string>
+</resources>

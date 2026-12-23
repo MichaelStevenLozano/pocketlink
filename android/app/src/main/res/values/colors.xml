@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#F4F0E6</color>
+    <color name="paper_card">#FBF8F1</color>
+    <color name="ink">#17191F</color>
+    <color name="ink_secondary">#5B5E66</color>
+    <color name="cobalt">#2E4BFF</color>
+    <color name="coral">#FF6B45</color>
+    <color name="butter">#F6D96B</color>
+    <color name="icon_bg">#2E4BFF</color>
+</resources>

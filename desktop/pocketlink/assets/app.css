@@ -1,0 +1,386 @@
+/* PocketLink · identidad de escritorio
+   Papel cálido + tinta + cobalto y coral. Tipografía Bricolage Grotesque / Archivo. */
+
+@define-color accent_color #2E4BFF;
+@define-color accent_bg_color #2E4BFF;
+@define-color accent_fg_color #F4F0E6;
+@define-color window_bg_color #F4F0E6;
+@define-color window_fg_color #17191F;
+@define-color headerbar_bg_color #F4F0E6;
+@define-color headerbar_fg_color #17191F;
+@define-color card_bg_color #FBF8F1;
+@define-color card_fg_color #17191F;
+
+window.pocketlink-window {
+  background-color: #F4F0E6;
+  color: #17191F;
+}
+
+window.pocketlink-window headerbar {
+  background-color: #F4F0E6;
+  background-image: none;
+  box-shadow: none;
+  border-bottom: none;
+  min-height: 44px;
+}
+
+window.pocketlink-window headerbar windowcontrols button {
+  color: #17191F;
+}
+
+.brand-box {
+  padding: 2px 0;
+}
+
+.brand-name {
+  font-family: "Bricolage Grotesque SemiBold", "Bricolage Grotesque", sans-serif;
+  font-size: 19px;
+  color: #17191F;
+  letter-spacing: -0.2px;
+}
+
+.scrolled-main, .scrolled-main viewport {
+  background-color: #F4F0E6;
+  border: none;
+}
+
+.content {
+  padding: 10px 22px 26px 22px;
+}
+
+/* ---------- Héroe ---------- */
+.hero {
+  background-image: linear-gradient(135deg, #20242E 0%, #13151A 78%);
+  background-color: #17191F;
+  border-radius: 28px;
+  padding: 20px 24px 16px 24px;
+  color: #F4F0E6;
+  box-shadow: 0 10px 28px rgba(23, 25, 31, 0.18);
+}
+
+.hero-kicker {
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 11.5px;
+  color: rgba(244, 240, 230, 0.62);
+}
+
+.transport-pill {
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 11.5px;
+  color: #F4F0E6;
+  background-color: rgba(244, 240, 230, 0.12);
+  border: 1px solid rgba(244, 240, 230, 0.18);
+  border-radius: 999px;
+  padding: 3px 11px;
+}
+
+.transport-pill.online {
+  background-color: #2E4BFF;
+  border-color: #2E4BFF;
+}
+
+.transport-pill.searching {
+  background-color: rgba(255, 107, 69, 0.16);
+  border-color: rgba(255, 107, 69, 0.42);
+  color: #FFD9CF;
+}
+
+.hero-title {
+  font-family: "Bricolage Grotesque SemiBold", "Bricolage Grotesque", sans-serif;
+  font-size: 31px;
+  color: #F4F0E6;
+  line-height: 1.0;
+  letter-spacing: -0.6px;
+}
+
+.hero-subtitle {
+  font-family: "Archivo", sans-serif;
+  font-size: 13.5px;
+  color: rgba(244, 240, 230, 0.74);
+  line-height: 1.35;
+}
+
+.link-canvas {
+  margin-top: 2px;
+  margin-bottom: 0px;
+}
+
+.pair-box {
+  background-color: rgba(244, 240, 230, 0.07);
+  border: 1px solid rgba(244, 240, 230, 0.12);
+  border-radius: 16px;
+  padding: 10px 12px 10px 14px;
+}
+
+.pair-caption {
+  font-family: "Archivo Medium", "Archivo", sans-serif;
+  font-size: 12px;
+  color: rgba(244, 240, 230, 0.66);
+}
+
+.pair-code {
+  font-family: "Bricolage Grotesque", "Bricolage Grotesque SemiBold", sans-serif;
+  font-size: 23px;
+  font-weight: 700;
+  color: #F4F0E6;
+  letter-spacing: 1.5px;
+}
+
+.copy-button {
+  background-color: rgba(244, 240, 230, 0.10);
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  border-radius: 12px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  color: #F4F0E6;
+  box-shadow: none;
+}
+
+.copy-button:hover {
+  background-color: rgba(244, 240, 230, 0.20);
+}
+
+/* ---------- Cabecera de sección ---------- */
+.section-title {
+  font-family: "Bricolage Grotesque SemiBold", "Bricolage Grotesque", sans-serif;
+  font-size: 19px;
+  color: #17191F;
+}
+
+.section-hint {
+  font-family: "Archivo", sans-serif;
+  font-size: 12px;
+  color: #6B6E76;
+}
+
+/* ---------- Tarjetas de modo ---------- */
+.card {
+  border-radius: 24px;
+  padding: 15px 18px 14px 18px;
+  border: 1px solid rgba(23, 25, 31, 0.09);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.85) inset, 0 7px 20px rgba(23, 25, 31, 0.055);
+}
+
+.card-mic {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #E7ECFF 100%);
+  background-color: #EDF0FF;
+}
+
+.card-camera {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #FFE5DC 100%);
+  background-color: #FFEAE3;
+}
+
+.card-dictation {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #FAEDC7 100%);
+  background-color: #FBEFD0;
+}
+
+.icon-disc {
+  min-width: 46px;
+  min-height: 46px;
+  border-radius: 16px;
+  background-color: #17191F;
+  padding: 0;
+}
+
+.card-title {
+  font-family: "Bricolage Grotesque SemiBold", "Bricolage Grotesque", sans-serif;
+  font-size: 20px;
+  color: #17191F;
+}
+
+.card-sub {
+  font-family: "Archivo", "Archivo Medium", sans-serif;
+  font-size: 12.5px;
+  color: #5B5E66;
+}
+
+.card-status {
+  font-family: "Archivo Medium", "Archivo", sans-serif;
+  font-size: 12px;
+  color: #4F525A;
+}
+
+.card-status.live {
+  color: #17191F;
+}
+
+.card-status.warn {
+  color: #9A3A1F;
+}
+
+.hint-label {
+  font-family: "Archivo", sans-serif;
+  font-size: 11.5px;
+  color: #6B6E76;
+}
+
+.switch-accent-blue:checked {
+  background-color: #2E4BFF;
+  border-color: #2E4BFF;
+}
+
+.switch-accent-coral:checked {
+  background-color: #FF6B45;
+  border-color: #FF6B45;
+}
+
+switch slider {
+  background-color: #FBF8F1;
+}
+
+/* ---------- Botones ---------- */
+.primary-button {
+  background-image: none;
+  background-color: #2E4BFF;
+  color: #F4F0E6;
+  border: 1px solid rgba(23, 25, 31, 0.08);
+  border-radius: 15px;
+  padding: 10px 16px;
+  min-height: 42px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 4px 12px rgba(46, 75, 255, 0.22);
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 13.5px;
+  transition: background-color 140ms ease;
+}
+
+.primary-button:hover {
+  background-color: #2440E8;
+}
+
+.primary-button:active {
+  background-color: #1D35C7;
+}
+
+.primary-button.dictating {
+  background-color: #17191F;
+  color: #F4F0E6;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 5px 16px rgba(23, 25, 31, 0.24);
+}
+
+.primary-button.dictating:hover {
+  background-color: #2A2E38;
+}
+
+.primary-button:disabled {
+  background-color: rgba(23, 25, 31, 0.08);
+  color: rgba(23, 25, 31, 0.42);
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.ghost-button {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid rgba(23, 25, 31, 0.16);
+  border-radius: 12px;
+  padding: 6px 11px;
+  min-height: 30px;
+  color: #17191F;
+  box-shadow: none;
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 12px;
+}
+
+.ghost-button:hover {
+  background-color: rgba(23, 25, 31, 0.06);
+}
+
+.text-button {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #5B5E66;
+  padding: 4px 2px;
+  min-height: 26px;
+  font-family: "Archivo Medium", "Archivo", sans-serif;
+  font-size: 12.5px;
+}
+
+.text-button:hover {
+  color: #17191F;
+}
+
+.key {
+  background-color: rgba(23, 25, 31, 0.075);
+  border: 1px solid rgba(23, 25, 31, 0.14);
+  border-bottom-width: 2px;
+  border-radius: 8px;
+  padding: 2px 8px;
+  min-height: 22px;
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 11px;
+  color: #17191F;
+}
+
+.key-sep {
+  font-family: "Archivo", sans-serif;
+  font-size: 11px;
+  color: #7B7E86;
+}
+
+.footer-label {
+  font-family: "Archivo", sans-serif;
+  font-size: 11.5px;
+  color: #7B7E86;
+}
+
+/* ---------- Diagnóstico ---------- */
+.diag-box {
+  background-color: rgba(23, 25, 31, 0.045);
+  border: 1px solid rgba(23, 25, 31, 0.07);
+  border-radius: 18px;
+  padding: 14px 16px;
+}
+
+.diag-name {
+  font-family: "Archivo SemiBold", "Archivo", sans-serif;
+  font-size: 12px;
+  color: #17191F;
+}
+
+.diag-value {
+  font-family: "Archivo", sans-serif;
+  font-size: 12px;
+  color: #5B5E66;
+}
+
+.dot-ok {
+  color: #2E7D4F;
+  font-size: 13px;
+}
+
+.dot-warn {
+  color: #D2512B;
+  font-size: 13px;
+}
+
+/* ---------- Diálogo de configuración ---------- */
+.setup-dialog {
+  background-color: #F4F0E6;
+  color: #17191F;
+}
+
+.setup-card {
+  background-color: #FBF8F1;
+  border: 1px solid rgba(23, 25, 31, 0.10);
+  border-radius: 18px;
+  padding: 16px;
+}
+
+.code-block {
+  background-color: #17191F;
+  color: #F4F0E6;
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 11.5px;
+}
+
+.toast-error {
+  background-color: #FF6B45;
+  color: #17191F;
+}

@@ -1,0 +1,126 @@
+import time
+import unittest
+
+from pocketlink.inject import DictationInjector, InjectionError
+
+
+class FakeClipboard:
+    def __init__(self, initial="previo", available=True):
+        self.text = initial
+        self.available = available
+        self.tool = "fake-clipboard"
+        self.set_calls = []
+
+    def set_text(self, text):
+        if not self.available:
+            raise InjectionError("portapapeles no disponible")
+        self.text = text
+        self.set_calls.append(text)
+
+    def get_text(self, timeout=1.0):
+        return self.text if self.available else None
+
+
+class FakeKeyboard:
+    def __init__(self):
+        self.calls = []
+        self.opened = False
+        self.closed = False
+
+    def open(self):
+        self.opened = True
+        self.calls.append(("open",))
+
+    def paste(self):
+        self.calls.append(("paste",))
+
+    def backspaces(self, count):
+        self.calls.append(("backspaces", count))
+
+    def close(self):
+        self.closed = True
+        self.calls.append(("close",))
+
+
+def make_injector(clipboard=None, keyboard=None, events=None, **kwargs):
+    clipboard = clipboard or FakeClipboard()
+    keyboard = keyboard or FakeKeyboard()
+    events = events if events is not None else []
+    injector = DictationInjector(
+        on_state=events.append,
+        clipboard=clipboard,
+        keyboard_factory=lambda: keyboard,
+        **kwargs,
+    )
+    return injector, clipboard, keyboard, events
+
+
+class InjectorTests(unittest.TestCase):
+    def test_streaming_diffs_paste_and_restore_clipboard(self):
+        inj, clip, kb, _ = make_injector()
+        inj.start()
+        self.assertTrue(inj.wait_idle(2.0))
+        self.assertTrue(kb.opened)
+        inj.feed("Hola ")
+        inj.feed("Hola mundo")
+        inj.finish("Hola mundo.")
+        self.assertTrue(inj.wait_idle(3.0))
+        self.assertEqual(clip.set_calls, ["Hola ", "mundo", ".", "previo"])
+        self.assertEqual(kb.calls.count(("paste",)), 3)
+        self.assertFalse(any(c[0] == "backspaces" for c in kb.calls if c[0] != "open"))
+        inj.stop()
+        self.assertTrue(kb.closed)
+
+    def test_corrections_send_backspaces(self):
+        inj, clip, kb, _ = make_injector()
+        inj.start()
+        inj.feed("Hola mundo")
+        inj.feed("Hola mun")
+        inj.finish("Hola mun")
+        self.assertTrue(inj.wait_idle(3.0))
+        backspaces = [c[1] for c in kb.calls if c[0] == "backspaces"]
+        self.assertEqual(backspaces, [2])
+        # El portapapeles se restauró al valor inicial.
+        self.assertEqual(clip.text, "previo")
+        inj.stop()
+
+    def test_cancel_borrows_back_injected_text(self):
+        inj, clip, kb, _ = make_injector()
+        inj.start()
+        inj.feed("abc")
+        inj.cancel()
+        self.assertTrue(inj.wait_idle(3.0))
+        backspaces = [c[1] for c in kb.calls if c[0] == "backspaces"]
+        self.assertEqual(backspaces, [3])
+        self.assertEqual(clip.text, "previo")
+        inj.stop()
+        self.assertTrue(kb.closed)
+
+    def test_unavailable_clipboard_reports_error(self):
+        clip = FakeClipboard(available=False)
+        inj, _, kb, events = make_injector(clipboard=clip)
+        inj.start()
+        self.assertTrue(inj.wait_idle(2.0))
+        inj.feed("hola")
+        self.assertTrue(inj.wait_idle(2.0))
+        self.assertTrue(any(e.get("error") for e in events if isinstance(e, dict)))
+        self.assertFalse(inj.ready)
+        inj.stop()
+        self.assertTrue(kb.closed)
+
+    def test_shortcut_validation(self):
+        inj, _, _, _ = make_injector(paste_shortcut="ctrl+v")
+        self.assertEqual(inj.paste_shortcut, "ctrl+v")
+        with self.assertRaises(InjectionError):
+            make_injector(paste_shortcut="ctrl+x")
+            # El error se lanza al construir el teclado real; comprobamos el parser directamente.
+            from pocketlink.inject import UInputKeyboard
+
+            UInputKeyboard._parse_shortcut("ctrl+x")
+        from pocketlink.inject import UInputKeyboard
+
+        self.assertEqual(UInputKeyboard._parse_shortcut("ctrl+shift+v"), [29, 42, 47])
+
+
+if __name__ == "__main__":
+    unittest.main()
