@@ -129,6 +129,12 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            // Sesión continua por segmentos: sin estos tiempos Google cierra y
+            // reabre el micrófono cada ~5 s de silencio (con pitidos y cortes).
+            // 5 min es el máximo que acepta el servicio; el resto se reintenta solo.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300_000)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000)
         }
 
     private fun startListeningNow() {
@@ -189,6 +195,11 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         publish()
     }
 
+    /** Confirma el segmento actual antes de empezar otro o de cerrar la sesión. */
+    private fun commitPartial() {
+        if (partial.isNotBlank()) commitSegment(partial)
+    }
+
     private fun extract(bundle: Bundle?): String? {
         val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return null
         return list.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
@@ -201,7 +212,12 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         listening = true
     }
 
-    override fun onBeginningOfSpeech() {}
+    override fun onBeginningOfSpeech() {
+        if (!active) return
+        // La sesión continua de Google entrega cada frase como un segmento nuevo
+        // en onPartialResults; al empezar el siguiente, confirmamos el anterior.
+        commitPartial()
+    }
 
     override fun onRmsChanged(rmsdB: Float) {}
 
@@ -216,35 +232,38 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                // Silencio o frase no reconocida: seguimos escuchando.
+                // Silencio o frase no reconocida: confirmamos lo ya dictado y seguimos.
                 consecutiveErrors = 0
-                partial = ""
-                publish()
-                scheduleRestart(180)
+                commitPartial()
+                scheduleRestart(120)
             }
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 consecutiveErrors++
+                commitPartial()
                 destroyRecognizer()
-                scheduleRestart(450)
+                scheduleRestart(300)
             }
             SpeechRecognizer.ERROR_CLIENT -> {
                 consecutiveErrors++
+                commitPartial()
                 if (consecutiveErrors >= 3) {
                     destroyRecognizer()
-                    scheduleRestart(600)
+                    scheduleRestart(500)
                 } else {
-                    scheduleRestart(250)
+                    scheduleRestart(180)
                 }
             }
             SpeechRecognizer.ERROR_AUDIO -> {
                 consecutiveErrors++
+                commitPartial()
                 destroyRecognizer()
-                scheduleRestart(700)
+                scheduleRestart(500)
             }
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
             SpeechRecognizer.ERROR_SERVER -> {
                 consecutiveErrors++
+                commitPartial()
                 if (!networkNoticeSent && consecutiveErrors >= 2) {
                     networkNoticeSent = true
                     callbacks.onDictationNotice("Sin conexión para el dictado; reintentando…")
@@ -259,6 +278,7 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
             }
             else -> {
                 consecutiveErrors++
+                commitPartial()
                 destroyRecognizer()
                 scheduleRestart((600L * consecutiveErrors).coerceAtMost(3500L))
             }
@@ -271,7 +291,10 @@ class GoogleDictation(private val context: Context, private val callbacks: Callb
         consecutiveErrors = 0
         networkNoticeSent = false
         val segment = extract(results) ?: partial
-        commitSegment(segment)
+        if (segment.isNotBlank()) commitSegment(segment) else {
+            partial = ""
+            publish()
+        }
         Log.d(TAG, "Resultado final; texto=${committed.length} caracteres")
         // Reanudar de inmediato para no dejar silencios entre frases.
         scheduleRestart(140)

@@ -10,20 +10,25 @@
 
 > Capturas de la interfaz principal. Las pruebas de cámara se hicieron con el teléfono real y el módulo v4l2loopback activo.
 
-## Novedades de la versión 1.1.0
+## Novedades de la versión 1.1.1
 
-Esta versión corrige los problemas detectados tras la 1.0.0:
+Corrige los dos problemas que seguían apareciendo en la 1.1.0:
 
-* **Rotación de la interfaz y de la cámara:** la rotación automática del sistema estaba desactivada en el teléfono (la había bloqueado una prueba anterior); se restauró. Además se corrigió la fórmula de orientación de cámara (`sensorOrientation + rotación de pantalla`) y la vista previa, de modo que la interfaz pasa de una a dos columnas y la imagen de la cámara gira con el teléfono, también mientras está transmitiendo.
-* **Cámara virtual arreglada en Discord y otras aplicaciones:** ffmpeg estaba descartando todos los fotogramas al escribir en v4l2loopback (`frame=0`, `drop=N`) porque la entrada H.264 por tubería se interpretaba a 25 fps y el sincronismo descartaba el resto. Ahora se fuerza `-framerate 30` en la entrada y `-fps_mode passthrough` en la salida. Además el sumidero v4l2 es un proceso persistente: al girar el teléfono o cambiar de lente solo se reinicia el decodificador y las apps que tienen la cámara abierta (Discord, OBS, navegador…) no pierden el dispositivo.
-* **Dictado continuo en segundo plano, sin teclado:** ya no se abre la pantalla de dictado ni Gboard. Se usa el servicio de reconocimiento de voz de Google (el mismo motor que el dictado de Gboard) mediante `SpeechRecognizer`, sin `AccessibilityService`, sin permisos de superposición y sin ventana flotante. No hay parpadeo de ventanas en el dock, no hace falta desbloquear ni encender la pantalla y el dictado **solo termina cuando tú lo detienes** (atajo, botón «Detener dictado» o acción en la notificación). Tras cada frase o silencio se reanuda automáticamente; si falla la red reintenta con espera creciente.
-* **Todo funciona con la pantalla apagada:** mientras hay cámara, micrófono o dictado activos se mantienen un `PARTIAL_WAKE_LOCK` y un `WifiLock` (se liberan solos al apagar los modos o desconectar). Verificado con el teléfono bloqueado y con `mWakefulness=Asleep`: el vídeo sigue a 30 fps, el micrófono sigue enviando audio y el dictado sigue reconociendo y escribiendo en el PC.
-* **Rendimiento de la cámara:** decodificador y sumidero suman ~21 % de un núcleo con 720p30 (el sumidero v4l2 ~3 %); en reposo no queda ningún proceso ffmpeg.
-* **Atajo:** el atajo por defecto es **Ctrl + Alt + M** (`Ctrl+Alt+D` estaba ocupado por otro componente del escritorio en el equipo de pruebas). El instalador migra configuraciones antiguas.
+* **Dictado continuo de verdad, sin encenderse y apagarse cada pocos segundos:** Google Speech Services cerraba la sesión de `SpeechRecognizer` a los ~5 s de silencio y el teléfono reabría el micrófono una y otra vez. Ahora se solicita una **sesión continua por segmentos** con `EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS=300000` (el máximo de 5 min que acepta el servicio) y `EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=10000` / `POSSIBLY_COMPLETE=10000`. El micrófono permanece abierto y Google entrega cada frase por `onPartialResults`; `GoogleDictation` confirma cada segmento en `onBeginningOfSpeech` (y antes de parar o reintentar) para que una frase no sobrescriba a la anterior. Solo hay una apertura de micrófono y un pitido inicial; al agotar los 5 min la sesión se renueva sola sin que el usuario haga nada. Verificado con dos frases separadas 16 s dentro de la misma sesión y con más de 35 s de sesión continua sin cierre de micrófono.
+* **Parpadeo del dock en el PC (causa real y solución):** el culpable no era una ventana del teléfono sino `wl-copy` en el PC. Cada actualización parcial lanzaba un nuevo cliente Wayland `wl-copy`, y en GNOME Shell 50 cada uno disparaba `meta_window_set_stack_position_no_sync: assertion 'window->stack_position >= 0' failed` (25 avisos en 25 actualizaciones), que se ve como la animación fea en el dock. Ahora `Clipboard` prefiere **`xclip`** a través de XWayland cuando está disponible (`DISPLAY` existe), aunque la sesión sea Wayland; el portapapeles sigue siendo visible para las apps Wayland mediante el puente de XWayland (comprobado con `wl-paste`, con pegado real en una ventana y restaurando el portapapeles). 40 actualizaciones con `xclip`: **0 avisos de GNOME Shell**. `wl-clipboard` queda como alternativa si no hay `xclip`/XWayland.
+* **Pruebas:** 21 pruebas unittest en OK; APK release 1.1.1 de **453 972 bytes (0,43 MiB)**.
 
-### Por qué parpadeaba el dock al dictar (corregido en 1.1.0)
+### Versión 1.1.0 (resumen)
 
-En la 1.0.0 cada inicio de dictado lanzaba una actividad `DictationActivity` con `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`, abría el teclado de Gboard y, al terminar, cerraba la actividad. Ese ciclo de crear y destruir una actividad y una ventana de teclado —repetido en cada sesión— provocaba la animación de abrir/cerrar ventana en el dock/recents. En la 1.1.0 se eliminaron `DictationActivity` y `GboardAccessibilityService`: el dictado vive en `LinkService` con `SpeechRecognizer` y **no crea ni cierra ninguna actividad, tarea, ventana ni teclado**. La única señal visible es la notificación permanente existente, que se actualiza en el sitio (mismo `id`, sin heads-up). En el PC, el dictado solo usa `wl-copy` (ayudante de portapapeles sin ventana) y el teclado virtual `/dev/uinput`; tampoco abre ventanas en el dock.
+* **Rotación de la interfaz y de la cámara:** rotación automática restaurada y fórmula de orientación corregida (`sensorOrientation + rotación de pantalla`) para la vista previa y el vídeo enviado al PC.
+* **Cámara virtual arreglada en Discord y otras aplicaciones:** ffmpeg descartaba todos los fotogramas al escribir en v4l2loopback por detectar 25 fps en la entrada H.264; se fuerza `-framerate 30` y `-fps_mode passthrough`. El sumidero v4l2 es persistente: al girar el teléfono o cambiar de lente solo se reinicia el decodificador y las apps con la cámara abierta (Discord, OBS, navegador…) no pierden `/dev/video10`.
+* **Dictado sin teclado ni actividad:** se eliminaron `DictationActivity` y `GboardAccessibilityService`; el dictado vive en `LinkService` con `SpeechRecognizer`, sin `AccessibilityService`, sin permisos de superposición y sin ventana flotante. El dictado solo se detiene cuando tú lo decides (atajo, botón «Detener dictado» o acción de la notificación); si falla la red reintenta con espera creciente.
+* **Todo funciona con la pantalla apagada:** mientras hay cámara, micrófono o dictado activos se mantienen un `PARTIAL_WAKE_LOCK` y un `WifiLock` (se liberan solos al apagar los modos o desconectar). Verificado con `mWakefulness=Asleep`: vídeo a 30 fps, micrófono enviando audio y dictado reconociendo y escribiendo en el PC.
+* **Atajo:** **Ctrl + Alt + M** (`Ctrl+Alt+D` estaba ocupado en el equipo de pruebas); el instalador migra configuraciones antiguas.
+
+### Por qué parpadeaba el dock al dictar
+
+En la 1.0.0 cada inicio de dictado lanzaba una `DictationActivity` y el teclado de Gboard, y al terminar los cerraba; ese ciclo se eliminó en la 1.1.0 y el teléfono ya no crea ni cierra actividades, tareas, ventanas ni teclados. El parpadeo que seguía en la 1.1.0 era otra cosa: `wl-copy` del PC como cliente Wayland nuevo en cada parcial hacía fallar el apilado de ventanas en GNOME Shell 50. En la 1.1.1 el PC usa `xclip` por XWayland (0 avisos) y `wl-copy` solo queda como respaldo si no hay `xclip`/XWayland.
 
 ---
 
@@ -70,7 +75,7 @@ La interfaz del teléfono se construye una sola vez; al girar pasa de una column
 │     ├── AudioSink: module-pipe-source vía libpulse (ctypes) → «PocketLink_Mic»     │
 │     ├── VideoService: decodificador ffmpeg (H.264 → yuv420p 1280x720, rotación)    │
 │     │                  → sumidero ffmpeg persistente (rawvideo → /dev/video10)     │
-│     ├── DictationInjector: portapapeles (wl-copy/xclip) + teclado /dev/uinput     │
+│     ├── DictationInjector: portapapeles (xclip; wl-copy alternativo) + uinput      │
 │     ├── AdbBridge: adb track-devices, reverse y emparejamiento automático          │
 │     ├── DiscoveryBeacon: beacon UDP cada 2 s solo mientras no hay teléfono         │
 │     └── HTTP de control local 127.0.0.1:47802 (CLI y atajo)                        │
@@ -91,7 +96,7 @@ La interfaz del teléfono se construye una sola vez; al girar pasa de una column
 * **Audio sin códecs:** PCM directo a un FIFO mediante `module-pipe-source`; cero CPU de codificación y latencia de milisegundos. El FIFO se limita a ~85 ms y se descarta audio viejo antes que acumular retraso.
 * **Vídeo con hardware del teléfono:** Camera2 entrega directamente a la superficie del `MediaCodec`; el teléfono no toca píxeles. En el PC, un decodificador ffmpeg aplica rotación/escala/relleno y un segundo ffmpeg persistente escribe fotogramas completos de 1280×720 yuv420p en `/dev/video10`. Al girar el teléfono o cambiar de lente solo se reinicia el decodificador; el sumidero y su `/dev/video10` siguen abiertos. En saturación se descartan P-frames y se conserva el keyframe.
 * **Corrección del vídeo mudo:** la entrada H.264 cruda por tubería se declara a 30 fps (`-framerate 30`) y la salida usa `-fps_mode passthrough`; sin esto ffmpeg interpretaba 25 fps y descartaba los fotogramas antes de escribirlos en v4l2loopback.
-* **Dictado sin teclado:** `SpeechRecognizer` con `EXTRA_PARTIAL_RESULTS` y `EXTRA_LANGUAGE=es-ES`; los parciales se agrupan ~85 ms en el PC y se envían solo los cambios (pegado + retrocesos) a la ventana activa. El portapapeles se restaura al terminar. Si el micrófono del PC estaba transmitiendo, se pausa durante el dictado y se reanuda al pararlo.
+* **Dictado sin teclado y sin cortes:** `SpeechRecognizer` con `EXTRA_PARTIAL_RESULTS`, `EXTRA_LANGUAGE=es-ES`, `MINIMUM_LENGTH=300000` y `COMPLETE_SILENCE=10000`, en modo continuo por segmentos. `GoogleDictation` confirma cada segmento en `onBeginningOfSpeech` y publica los parciales; el PC los agrupa ~85 ms y envía solo los cambios (pegado + retrocesos) a la ventana activa. El portapapeles se restaura al terminar. Si el micrófono del PC estaba transmitiendo, se pausa durante el dictado y se reanuda al pararlo. El portapapeles usa `xclip` (XWayland) para evitar el fallo de apilado de GNOME Shell que provocaba `wl-copy` en cada parcial; `wl-copy` solo se usa si no hay `xclip`.
 * **Bajo consumo en reposo:** sin teléfono conectado solo se emite un beacon UDP cada 2 s; con el teléfono conectado no se emite beacon. La GUI no tiene animaciones en reposo. `adb track-devices` evita sondeos periódicos. En el teléfono no se retiene ningún WakeLock/WifiLock si no hay cámara, micrófono ni dictado activos.
 * **Inserción de texto sin root ni diálogos del portal:** `/dev/uinput` (con ACL de la sesión) crea un teclado virtual; el texto se pega con Ctrl+V usando el portapapeles, que se restaura al terminar. Si prefieres terminales, `paste_shortcut` admite `"ctrl+shift+v"`.
 
@@ -103,7 +108,7 @@ La interfaz del teléfono se construye una sola vez; al girar pasa de una column
 
 **PC Linux**
 * Python 3.10+ con `gi` (PyGObject), GTK 4 y Libadwaita 1 (`gir1.2-gtk-4.0`, `gir1.2-adw-1`), `aiohttp`, `libpulse0` (PipeWire o PulseAudio).
-* `ffmpeg`, `wl-clipboard` (Wayland) o `xclip` (X11), `gsettings` (GNOME) para el atajo.
+* `ffmpeg`, `xclip` (preferido en Wayland con XWayland para evitar el parpadeo del dock de GNOME Shell) o `wl-clipboard` como alternativa, `gsettings` (GNOME) para el atajo.
 * `/dev/uinput` accesible por tu usuario (Ubuntu lo concede con ACL de sesión; el script de sistema añade una regla udev).
 * Opcional: `adb` (Android platform-tools) para conexión USB automática.
 * Para la cámara: `v4l2loopback-dkms` (lo instala el script de sistema).
@@ -112,7 +117,7 @@ En Ubuntu 24.04/26.04:
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-aiohttp \
-  ffmpeg wl-clipboard libpulse0 adb
+  ffmpeg xclip wl-clipboard libpulse0 adb
 ```
 
 **Teléfono:** Android 8.0 o superior (probado en Infinix X669, Android 12) con los Servicios de Google / app Google (para el reconocimiento de voz). No necesita Gboard como teclado abierto ni servicios de accesibilidad.
@@ -133,8 +138,8 @@ El instalador copia la app a `~/.local/share/pocketlink`, crea el lanzador `~/.l
 Opción A — APK de la release:
 
 ```bash
-# Descarga pocketlink-1.1.0.apk desde la pestaña Releases de este repositorio y luego:
-ANDROID_SERIAL=<serial> scripts/install-android.sh ruta/a/pocketlink-1.1.0.apk
+# Descarga pocketlink-1.1.1.apk desde la pestaña Releases de este repositorio y luego:
+ANDROID_SERIAL=<serial> scripts/install-android.sh ruta/a/pocketlink-1.1.1.apk
 ```
 
 Opción B — compilar desde el código (JDK 17, Android SDK 35):
@@ -187,7 +192,7 @@ Activa los interruptores en el teléfono o en el PC; ambos lados se mantienen si
 
 1. Coloca el cursor en cualquier campo de texto del PC (navegador, editor, chat…).
 2. Pulsa **Ctrl + Alt + M**, el botón **Dictar ahora** o la acción de notificación. **No se abre ningún teclado ni ventana**: el teléfono empieza a escuchar en segundo plano (puedes apagar la pantalla).
-3. Habla con naturalidad. El reconocimiento de voz de Google envía parciales y resultados; el PC los escribe en la ventana activa, corrigiendo con retrocesos cuando el texto se revisa. Al terminar una frase o guardar silencio, la escucha continúa automáticamente.
+3. Habla con naturalidad. El reconocimiento de voz de Google mantiene **una sesión continua por segmentos**: envía parciales mientras hablas y pasa al siguiente segmento al empezar otra frase, sin cerrar ni reabrir el micrófono cada pocos segundos. El PC escribe en la ventana activa, corrigiendo con retrocesos cuando el texto se revisa; las frases se van acumulando correctamente dentro de la misma sesión (hasta 5 min, luego se renueva sola de forma transparente).
 4. El dictado **solo se detiene cuando tú lo decides**: vuelve a pulsar **Ctrl + Alt + M**, pulsa **Detener dictado** en la app o usa **Detener dictado** en la notificación. El texto final se confirma, se restaura el portapapeles y, si el micrófono estaba transmitiendo, se reanuda.
 
 Si el micrófono del PC estaba activo, se pausa mientras dictas para no competir por el micrófono físico del teléfono. El idioma por defecto es español (`es-ES`). El dictado usa la red para el servicio de voz de Google; si se cae la conexión, la sesión sigue activa y reintenta.
@@ -228,7 +233,7 @@ Mediciones reales en el equipo de desarrollo (HP Victus, Ubuntu 26.04, Infinix X
 
 | Escenario | Resultado |
 |---|---|
-| APK release firmado (1.1.0) | **453 780 bytes (0,43 MiB)** |
+| APK release firmado (1.1.1) | **453 972 bytes (0,43 MiB)** |
 | App de escritorio (GUI + backend) en reposo, conectada por USB | **PSS ~79 MB** (RSS ~169 MB, en su mayoría bibliotecas GTK compartidas), **0,0 % de CPU** en 10 s sin modos activos |
 | Backend sin GUI (`pocketlink daemon`) | ~47 MB RSS |
 | Cámara virtual activa (720p30) | decodificador ~18,5 % + sumidero v4l2 ~2,9 % de un núcleo; **29,8–30 fps, 0 fotogramas descartados** |
@@ -236,6 +241,8 @@ Mediciones reales en el equipo de desarrollo (HP Victus, Ubuntu 26.04, Infinix X
 | Teléfono en reposo / transmitiendo | PSS ~58 MB / ~53 MB |
 | Pantalla apagada (`mWakefulness=Asleep`) | cámara 27,9–30 fps, 60 fotogramas capturados en 2 s; micrófono 601 paquetes; dictado reconociendo y enviando texto |
 | Rotación con la cámara activa | el sumidero conserva el mismo PID y `/dev/video10`; el lector recibe fotogramas antes y después del giro |
+| Dictado continuo (1.1.1) | 1 sola apertura de micrófono durante >35 s y dos frases con 16 s de pausa; sin cierres de sesión ni pitidos de error; segmentos acumulados en el texto |
+| Parpadeo del dock (1.1.1) | 25 actualizaciones con `wl-copy` → 25 avisos `meta_window_set_stack_position_no_sync`; 40 con `xclip` → 0 avisos; dictado completo con `xclip` → 0 avisos |
 
 En reposo el consumo de CPU es prácticamente nulo; en el teléfono no queda ningún WakeLock retenido cuando todos los modos están apagados.
 
@@ -246,9 +253,10 @@ En reposo el consumo de CPU es prácticamente nulo; en el teléfono no queda nin
 ```bash
 cd desktop
 PYTHONPATH=. python3 -m unittest discover -s tests -v
-# 18 pruebas: protocolo, inyección de texto con diferencias/retrocesos/cancelación,
+# 21 pruebas: protocolo, inyección de texto con diferencias/retrocesos/cancelación,
 # filtros de rotación, backend completo (emparejamiento, audio, vídeo, capacidades,
-# comandos, dictado con agrupación de parciales, código de vinculación) -> OK
+# comandos, dictado con agrupación de parciales, código de vinculación) y elección
+# de portapapeles (xclip preferido en Wayland con XWayland, wl-clipboard de respaldo) -> OK
 ```
 
 Además se verificó en vivo con el teléfono y el PC reales:
@@ -257,7 +265,8 @@ Además se verificó en vivo con el teléfono y el PC reales:
 * **Micrófono:** captura posterior con `pw-record` desde `PocketLink_Mic`; sigue transmitiendo con la pantalla apagada.
 * **Cámara:** 720p30 (29,8–30 fps, 0 descartes) con el teléfono real; captura continua desde `/dev/video10` incluso con la pantalla apagada; dos clientes (ffmpeg y Discord) abiertos a la vez sobre el dispositivo; rotación en caliente con el mismo sumidero; frontal/trasera; 720p/480p.
 * **Discord:** se comprobó que el fallo era que ffmpeg escribía cero fotogramas en `/dev/video10`. Con el arreglo, el lector de prueba recibe 30 fps y Discord mantiene `/dev/video10` abierto junto al sumidero mientras la cámara está activa.
-* **Dictado:** inicio desde el PC y desde el teléfono, sin abrir actividad ni teclado; servicio de voz de Google reconociendo voz real en español; Pantalla apagada y bloqueada (`Asleep`) con el dictado activo y texto llegando al PC; parada explícita desde el atajo y desde la CLI; el micrófono se suspende y se reanuda.
+* **Dictado:** inicio desde el PC y desde el teléfono, sin abrir actividad ni teclado; servicio de voz de Google reconociendo voz real en español (TTS y voz real) con una sola sesión continua durante >35 s y varias frases acumuladas; Pantalla apagada y bloqueada (`Asleep`) con el dictado activo y texto llegando al PC; parada explícita desde el atajo y desde la CLI; el micrófono se suspende y se reanuda.
+* **Dock del PC (1.1.1):** el dictado completo con inyección real en una ventana Tk produjo 0 avisos `meta_window_set_stack_position_no_sync` en `journalctl --user` usando `xclip`; con `wl-copy` el mismo patrón reproducía un aviso por actualización.
 * **Pantalla apagada:** cámara y micrófono iniciados y detenidos desde el PC con el teléfono bloqueado y la pantalla apagada.
 * **GUI:** interruptores, botón de dictado y diagnóstico accionados con clics reales sobre la ventana.
 
@@ -293,7 +302,7 @@ pocketlink/
 │       └── ui/                      Vistas dibujadas a medida y DashboardLayout
 ├── desktop/
 │   ├── pocketlink/                  Paquete Python (backend, GUI, audio, vídeo, etc.)
-│   ├── tests/                       18 pruebas unittest
+│   ├── tests/                       21 pruebas unittest
 │   └── pyproject.toml
 ├── scripts/
 │   ├── install-desktop.sh           Instalador de usuario
@@ -310,9 +319,10 @@ pocketlink/
 ## Solución de problemas
 
 * **La app no gira:** activa **Rotación automática** en Android. La app no fuerza ninguna orientación; en este equipo la rotación automática estaba desactivada y se volvió a activar.
-* **La cámara no aparece en Discord u otra app:** comprueba `lsmod | grep v4l2loopback`, `v4l2-ctl --list-devices` y que `PocketLink Camera` aparezca en `/dev/video10`. Pulsa **Reintentar** en Estado del sistema. Si una app abrió la cámara antes de que el teléfono empezara a emitir, desactiva y activa la cámara una vez. Con la versión 1.1.0 el flujo entrega 30 fps reales; puedes comprobarlo con `ffmpeg -f v4l2 -i /dev/video10 -t 2 -f null -` (debe mostrar ~60 fotogramas).
+* **La cámara no aparece en Discord u otra app:** comprueba `lsmod | grep v4l2loopback`, `v4l2-ctl --list-devices` y que `PocketLink Camera` aparezca en `/dev/video10`. Pulsa **Reintentar** en Estado del sistema. Si una app abrió la cámara antes de que el teléfono empezara a emitir, desactiva y activa la cámara una vez. Con la versión 1.1.x el flujo entrega 30 fps reales; puedes comprobarlo con `ffmpeg -f v4l2 -i /dev/video10 -t 2 -f null -` (debe mostrar ~60 fotogramas).
 * **El dictado no escribe:** verifica el permiso de micrófono de PocketLink y que el teléfono tenga red (el reconocimiento de Google es online) y el servicio de voz de Google activo. En *Ajustes → Aplicaciones → PocketLink → Permisos* debe estar el micrófono; no se necesita accesibilidad ni superposición.
-* **El dictado se detuvo:** solo debería ocurrir si pulsaste el atajo, «Detener dictado» o la notificación, o si se agotó el permiso de micrófono. Ante silencios, errores de red o frases nuevas se reinicia solo.
+* **El dictado se detuvo:** solo debería ocurrir si pulsaste el atajo, «Detener dictado» o la notificación, o si se agotó el permiso de micrófono. Con la sesión continua de la 1.1.1 no se cierra cada ~5 s; tras el máximo de 5 min se renueva sola y, ante errores de red o de audio, reintenta automáticamente.
+* **Parpadeo o animación en el dock de GNOME al dictar:** instala `xclip` y asegúrate de que exista `DISPLAY` (XWayland) para que PocketLink lo use en lugar de `wl-copy`; en una sesión Wayland sin XWayland el respaldo `wl-clipboard` puede reproducir el fallo de apilado de GNOME Shell 50.
 * **El dictado no escribe en una terminal:** algunas terminales usan Ctrl+Shift+V; pon `"paste_shortcut": "ctrl+shift+v"` en `config.json` y reinicia PocketLink. Los campos de contraseña suelen bloquear el pegado por diseño.
 * **El atajo no responde:** comprueba `gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings` y que `~/.local/bin/pocketlink dictate toggle` funcione en una terminal. En escritorios que no sean GNOME, asigna ese comando manualmente a una tecla.
 * **`/dev/uinput` sin permisos:** el script de sistema instala la regla udev; si no, añade tu usuario al grupo `input` o vuelve a iniciar sesión.

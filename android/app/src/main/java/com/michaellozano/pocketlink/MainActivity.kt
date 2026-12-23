@@ -852,7 +852,7 @@ class MainActivity : android.app.Activity(), LinkEngine.Listener {
             )
             !state.dictationInputAvailable -> setStyledText(
                 dictateStatus,
-                "La inserción de texto no está lista en tu PC. Revisa /dev/uinput y wl-copy.",
+                "La inserción de texto no está lista en tu PC. Revisa /dev/uinput y xclip/wl-copy.",
                 WARN
             )
             else -> setStyledText(dictateStatus, "Escribe donde tengas el cursor y pulsa «Dictar ahora».", Palette.INK_SECONDARY)

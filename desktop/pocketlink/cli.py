@@ -228,7 +228,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     uinput_ok = uinput_available()
     _check("/dev/uinput accesible", uinput_ok, "el usuario de la sesión necesita permiso de escritura")
     clip = Clipboard()
-    _check("Portapapeles", clip.available, clip.tool or "instala wl-clipboard (Wayland) o xclip (X11)")
+    _check("Portapapeles", clip.available, clip.tool or "instala xclip (X11/XWayland) o wl-clipboard (Wayland)")
     print("\nAtajo global")
     st = shortcut.get_status(load_config_readonly().shortcut_binding, load_config_readonly().shortcut_command)
     _check("Atajo de GNOME", bool(st.get("installed")), st.get("binding_label") if st.get("installed") else "puedes instalarlo desde la app")

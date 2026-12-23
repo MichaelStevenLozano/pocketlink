@@ -1,7 +1,7 @@
 """Inserción de texto dictado en cualquier ventana de Linux.
 
 Estrategia sin root ni diálogos del portal:
-  1. Copiamos el fragmento al portapapeles (wl-copy en Wayland, xclip en X11).
+  1. Copiamos el fragmento al portapapeles (xclip o, si no existe, wl-copy).
   2. Creamos un teclado virtual con /dev/uinput (el usuario de la sesión suele tener
      acceso vía ACL de logind) y pulsamos Ctrl+V (o Ctrl+Shift+V si se configura).
 Al finalizar el dictado se restaura el portapapeles anterior.
@@ -50,17 +50,25 @@ def uinput_available() -> bool:
 
 
 class Clipboard:
-    """Portapapeles de texto con wl-clipboard (Wayland) o xclip (X11)."""
+    """Portapapeles de texto con xclip (X11/XWayland) o wl-clipboard (Wayland).
+
+    En GNOME Wayland se prefiere xclip aunque exista wl-copy: cada invocación de
+    wl-copy como cliente Wayland nuevo hace que GNOME Shell 50 ejecute una
+    operación de apilado inválida (``meta_window_set_stack_position_no_sync``)
+    que se traduce en parpadeo del dock. xclip pasa por el puente de XWayland y
+    el portapapeles sigue siendo visible para las apps Wayland (probado con
+    wl-paste), sin ese parpadeo.
+    """
 
     def __init__(self) -> None:
         self.tool: str | None = None
         self._kind: str | None = None
-        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy") and shutil.which("wl-paste"):
-            self.tool = "wl-clipboard"
-            self._kind = "wayland"
-        elif shutil.which("xclip") and os.environ.get("DISPLAY"):
+        if shutil.which("xclip") and os.environ.get("DISPLAY"):
             self.tool = "xclip"
             self._kind = "x11"
+        elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy") and shutil.which("wl-paste"):
+            self.tool = "wl-clipboard"
+            self._kind = "wayland"
 
     @property
     def available(self) -> bool:
@@ -73,7 +81,7 @@ class Clipboard:
         elif self._kind == "x11":
             cmd = ["xclip", "-selection", "clipboard", "-in"]
         else:
-            raise InjectionError("No hay herramienta de portapapeles (wl-copy o xclip)")
+            raise InjectionError("No hay herramienta de portapapeles (xclip o wl-copy)")
         try:
             proc = subprocess.run(
                 cmd,
@@ -274,7 +282,7 @@ class DictationInjector:
         if self._keyboard_error:
             return self._keyboard_error
         if not self.clipboard.available:
-            return "No se encontró wl-copy (Wayland) ni xclip (X11)"
+            return "No se encontró xclip (X11/XWayland) ni wl-copy (Wayland)"
         return None
 
     def backend_description(self) -> str:
@@ -333,7 +341,7 @@ class DictationInjector:
         if self._keyboard is None or not self._keyboard_ready:
             raise InjectionError(self._keyboard_error or "Teclado virtual no disponible")
         if not self.clipboard.available:
-            raise InjectionError("No hay herramienta de portapapeles (wl-copy o xclip)")
+            raise InjectionError("No hay herramienta de portapapeles (xclip o wl-copy)")
         return True
 
     def _apply_text(self, text: str, *, is_final: bool) -> None:

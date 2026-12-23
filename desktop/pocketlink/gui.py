@@ -943,7 +943,7 @@ class PocketLinkWindow(Adw.ApplicationWindow):
         elif not input_ready and not dict_active:
             self._set_status(
                 self.dictation_status,
-                f"No se puede insertar texto: {inp.get('error') or 'revisa /dev/uinput y wl-copy'}",
+                f"No se puede insertar texto: {inp.get('error') or 'revisa /dev/uinput y xclip/wl-copy'}",
                 "warn",
             )
         elif phase == "starting":

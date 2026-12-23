@@ -1,7 +1,8 @@
 import time
 import unittest
+from unittest import mock
 
-from pocketlink.inject import DictationInjector, InjectionError
+from pocketlink.inject import Clipboard, DictationInjector, InjectionError
 
 
 class FakeClipboard:
@@ -124,3 +125,42 @@ class InjectorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClipboardSelectionTests(unittest.TestCase):
+    def test_prefers_xclip_on_wayland_when_xwayland_is_available(self):
+        env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}
+        available = {"xclip", "wl-copy", "wl-paste"}
+
+        def which(name):
+            return f"/usr/bin/{name}" if name in available else None
+
+        with mock.patch.dict("os.environ", env, clear=True), mock.patch(
+            "pocketlink.inject.shutil.which", side_effect=which
+        ):
+            clip = Clipboard()
+        self.assertEqual(clip.tool, "xclip")
+        self.assertEqual(clip._kind, "x11")
+        self.assertTrue(clip.available)
+
+    def test_falls_back_to_wl_clipboard_without_xclip(self):
+        env = {"WAYLAND_DISPLAY": "wayland-0"}
+        available = {"wl-copy", "wl-paste"}
+
+        def which(name):
+            return f"/usr/bin/{name}" if name in available else None
+
+        with mock.patch.dict("os.environ", env, clear=True), mock.patch(
+            "pocketlink.inject.shutil.which", side_effect=which
+        ):
+            clip = Clipboard()
+        self.assertEqual(clip.tool, "wl-clipboard")
+        self.assertEqual(clip._kind, "wayland")
+
+    def test_reports_unavailable_without_any_clipboard_tool(self):
+        with mock.patch.dict("os.environ", {}, clear=True), mock.patch(
+            "pocketlink.inject.shutil.which", return_value=None
+        ):
+            clip = Clipboard()
+        self.assertFalse(clip.available)
+        self.assertIsNone(clip.tool)
